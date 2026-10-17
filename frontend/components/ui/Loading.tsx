@@ -1,0 +1,1 @@
+export function Loading({ label = "Loading live data" }: { label?: string }) { return <p className="muted" role="status">{label}...</p>; }

@@ -1,0 +1,27 @@
+
+# Node.js dependencies
+node_modules/
+**/node_modules/
+
+# Next.js generated files
+.next/
+**/.next/
+out/
+
+# Python generated files
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# macOS generated files
+.DS_Store
+
+# Logs and temporary files
+*.log
+*.tmp
+

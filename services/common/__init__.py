@@ -1,0 +1,1 @@
+"""Shared service infrastructure for Phase 3B."""

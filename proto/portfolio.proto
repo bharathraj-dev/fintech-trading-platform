@@ -1,0 +1,104 @@
+syntax = "proto3";
+
+package fintech.trading.v1;
+
+option go_package = "github.com/fintech-trading-platform/gen/portfolio/v1;portfoliov1";
+option java_multiple_files = true;
+option java_package = "com.fintech.trading.portfolio.v1";
+option csharp_namespace = "Fintech.Trading.Portfolio.V1";
+
+import "google/protobuf/timestamp.proto";
+import "market.proto";
+import "matching.proto";
+
+message Position {
+	string account_id = 1;
+	string instrument_id = 2;
+	DecimalValue quantity = 3;
+	DecimalValue average_entry_price = 4;
+	DecimalValue mark_price = 5;
+	DecimalValue market_value = 6;
+	DecimalValue unrealized_pnl = 7;
+	DecimalValue realized_pnl = 8;
+	string quote_asset = 9;
+	google.protobuf.Timestamp updated_at = 10;
+}
+
+message InventoryCheckRequest {
+	string request_id = 1;
+	string account_id = 2;
+	string instrument_id = 3;
+	OrderSide side = 4;
+	DecimalValue quantity = 5;
+	string correlation_id = 6;
+}
+
+message InventoryCheckResponse {
+	string request_id = 1;
+	bool approved = 2;
+	DecimalValue available_quantity = 3;
+	DecimalValue projected_quantity = 4;
+	string failure_code = 5;
+	string failure_message = 6;
+	string correlation_id = 7;
+	google.protobuf.Timestamp checked_at = 8;
+}
+
+message GetPortfolioRequest {
+	string account_id = 1;
+	repeated string instrument_ids = 2;
+	string correlation_id = 3;
+}
+
+message GetPortfolioResponse {
+	string account_id = 1;
+	repeated Position positions = 2;
+	DecimalValue total_market_value = 3;
+	DecimalValue total_unrealized_pnl = 4;
+	DecimalValue total_realized_pnl = 5;
+	string correlation_id = 6;
+	google.protobuf.Timestamp as_of = 7;
+}
+
+message GetRiskSnapshotRequest {
+	string account_id = 1;
+	string correlation_id = 2;
+}
+
+message GetRiskSnapshotResponse {
+	string account_id = 1;
+	DecimalValue equity = 2;
+	DecimalValue high_water_equity = 3;
+	DecimalValue gross_exposure = 4;
+	DecimalValue current_drawdown = 5;
+	google.protobuf.Timestamp as_of = 6;
+	string correlation_id = 7;
+}
+
+message ApplyExecutionRequest {
+	string execution_id = 1;
+	string account_id = 2;
+	string instrument_id = 3;
+	OrderSide side = 4;
+	DecimalValue quantity = 5;
+	DecimalValue price = 6;
+	string quote_asset = 7;
+	string idempotency_key = 8;
+	string correlation_id = 9;
+}
+
+message ApplyExecutionResponse {
+	bool applied = 1;
+	Position position = 2;
+	string failure_code = 3;
+	string failure_message = 4;
+	string correlation_id = 5;
+	google.protobuf.Timestamp applied_at = 6;
+}
+
+service PortfolioService {
+	rpc CheckInventory(InventoryCheckRequest) returns (InventoryCheckResponse);
+	rpc GetPortfolio(GetPortfolioRequest) returns (GetPortfolioResponse);
+	rpc ApplyExecution(ApplyExecutionRequest) returns (ApplyExecutionResponse);
+	rpc GetRiskSnapshot(GetRiskSnapshotRequest) returns (GetRiskSnapshotResponse);
+}

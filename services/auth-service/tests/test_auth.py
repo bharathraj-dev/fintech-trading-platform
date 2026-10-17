@@ -1,0 +1,52 @@
+import os
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+
+pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_TEST_URL"), reason="DATABASE_TEST_URL is required")
+
+
+@pytest.fixture()
+def client(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", os.environ["DATABASE_TEST_URL"])
+    monkeypatch.setenv("AUTH_ALLOW_EPHEMERAL_KEYS", "true")
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    from app.main import app
+
+    return TestClient(app)
+
+
+def test_registration_login_logout_and_safe_user_response(client):
+    suffix = uuid4().hex[:12]
+    email = f"auth-{suffix}@example.com"
+    registration = client.post("/api/auth/register", json={"username": f"auth_{suffix}", "email": email, "password": "StrongPassword9"})
+    assert registration.status_code == 201
+    body = registration.json()
+    assert body["token_type"] == "bearer"
+    assert "password" not in body
+    assert "password_hash" not in body
+    token = body["access_token"]
+    login = client.post("/api/auth/login", json={"email": email, "password": "StrongPassword9"})
+    assert login.status_code == 200
+    assert client.get("/health").status_code == 200
+    logout = client.post("/api/auth/logout", headers={"Authorization": f"Bearer {token}"})
+    assert logout.status_code == 204
+    client.delete("/nonexistent")
+
+
+def test_invalid_password_is_unauthorized(client):
+    response = client.post("/api/auth/login", json={"email": "missing@example.com", "password": "WrongPassword9"})
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid credentials"
+
+
+def test_duplicate_registration_and_wrong_password_are_rejected(client):
+    suffix = uuid4().hex[:12]
+    payload = {"username": f"dup_{suffix}", "email": f"dup-{suffix}@example.com", "password": "StrongPassword9"}
+    assert client.post("/api/auth/register", json=payload).status_code == 201
+    duplicate = client.post("/api/auth/register", json=payload)
+    assert duplicate.status_code == 409
+    wrong_password = client.post("/api/auth/login", json={"email": payload["email"], "password": "WrongPassword9"})
+    assert wrong_password.status_code == 401

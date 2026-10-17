@@ -1,0 +1,373 @@
+services:
+  kong:
+    build:
+      context: ./gateway/kong
+    environment:
+      KONG_LOG_LEVEL: notice
+    expose:
+      - "8000"
+    healthcheck:
+      test: [ "CMD", "kong", "health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - gateway_private
+
+  nginx:
+    build:
+      context: ./gateway/nginx
+    depends_on:
+      kong:
+        condition: service_healthy
+      ticker-service:
+        condition: service_healthy
+    ports:
+      - target: 8080
+        published: "8080"
+        host_ip: 127.0.0.1
+        protocol: tcp
+        mode: host
+    healthcheck:
+      test: [ "CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:8080/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - gateway_private
+
+  postgres:
+    image: postgres:16.4-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-fintech}
+      POSTGRES_USER: ${POSTGRES_USER:-fintech_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_dev_only_password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    expose:
+      - "5432"
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - data_private
+
+  redis:
+    image: redis:7.4-alpine
+    command: [ "redis-server", "--appendonly", "yes", "--save", "60", "1000", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction" ]
+    volumes:
+      - redis_market_data:/data
+    expose:
+      - "6379"
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    networks:
+      - market_private
+
+  database-migrations:
+    build:
+      context: ./database
+      dockerfile: Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://fintech_app:${POSTGRES_PASSWORD:-local_dev_only_password}@postgres:5432/${POSTGRES_DB:-fintech}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - data_private
+    restart: "no"
+
+  auth-key-init:
+    image: alpine:3.20
+    command: [ "/bin/sh", "-c", "apk add --no-cache openssl >/dev/null && if [ ! -s /keys/private.pem ] || [ ! -s /keys/public.pem ]; then umask 077 && openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /keys/private.pem >/dev/null 2>&1 && openssl rsa -in /keys/private.pem -pubout -out /keys/public.pem >/dev/null 2>&1; fi && chown 10001:10001 /keys/private.pem /keys/public.pem && chmod 600 /keys/private.pem && chmod 644 /keys/public.pem && cp /keys/public.pem /public/public.pem && chown 10001:10001 /public/public.pem && chmod 644 /public/public.pem" ]
+    volumes:
+      - auth_keys:/keys
+      - auth_public_keys:/public
+    restart: "no"
+
+  auth-service:
+    build:
+      context: .
+      dockerfile: services/auth-service/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://fintech_app:${POSTGRES_PASSWORD:-local_dev_only_password}@postgres:5432/${POSTGRES_DB:-fintech}
+      SERVICE_NAME: auth-service
+      ENVIRONMENT: development
+      AUTH_ALLOW_EPHEMERAL_KEYS: "false"
+      JWT_PRIVATE_KEY_FILE: /keys/private.pem
+      JWT_PUBLIC_KEY_FILE: /keys/public.pem
+      JWT_ISSUER: fintech-trading-platform
+      JWT_AUDIENCE: fintech-trading-platform-client
+    depends_on:
+      database-migrations:
+        condition: service_completed_successfully
+      auth-key-init:
+        condition: service_completed_successfully
+    expose:
+      - "8000"
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - gateway_private
+      - data_private
+    volumes:
+      - auth_keys:/keys:ro
+
+  user-service:
+    build:
+      context: .
+      dockerfile: services/user-service/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://fintech_app:${POSTGRES_PASSWORD:-local_dev_only_password}@postgres:5432/${POSTGRES_DB:-fintech}
+      SERVICE_NAME: user-service
+      ENVIRONMENT: development
+      AUTH_ALLOW_EPHEMERAL_KEYS: "false"
+      JWT_PRIVATE_KEY_FILE: /keys/private.pem
+      JWT_PUBLIC_KEY_FILE: /keys/public.pem
+      JWT_ISSUER: fintech-trading-platform
+      JWT_AUDIENCE: fintech-trading-platform-client
+    depends_on:
+      database-migrations:
+        condition: service_completed_successfully
+      auth-key-init:
+        condition: service_completed_successfully
+    expose:
+      - "8000"
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - gateway_private
+      - data_private
+    volumes:
+      - auth_keys:/keys:ro
+
+  wallet-service:
+    build:
+      context: .
+      dockerfile: services/wallet-service/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://fintech_app:${POSTGRES_PASSWORD:-local_dev_only_password}@postgres:5432/${POSTGRES_DB:-fintech}
+      SERVICE_NAME: wallet-service
+      ENVIRONMENT: development
+      AUTH_ALLOW_EPHEMERAL_KEYS: "false"
+      JWT_PRIVATE_KEY_FILE: /keys/private.pem
+      JWT_PUBLIC_KEY_FILE: /keys/public.pem
+      JWT_ISSUER: fintech-trading-platform
+      JWT_AUDIENCE: fintech-trading-platform-client
+      ORDER_SERVICE_TOKEN: ${ORDER_SERVICE_TOKEN:-local_dev_order_wallet_token_change_me}
+    depends_on:
+      database-migrations:
+        condition: service_completed_successfully
+      auth-key-init:
+        condition: service_completed_successfully
+    expose:
+      - "8000"
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - gateway_private
+      - data_private
+      - risk_private
+    volumes:
+      - auth_keys:/keys:ro
+
+  risk-service:
+    build:
+      context: .
+      dockerfile: services/risk-service/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://fintech_app:${POSTGRES_PASSWORD:-local_dev_only_password}@postgres:5432/${POSTGRES_DB:-fintech}
+      SERVICE_NAME: risk-service
+      ENVIRONMENT: development
+      AUTH_ALLOW_EPHEMERAL_KEYS: "false"
+      JWT_PUBLIC_KEY_FILE: /keys/public.pem
+      JWT_ISSUER: fintech-trading-platform
+      JWT_AUDIENCE: fintech-trading-platform-client
+      ORDER_SERVICE_TOKEN: ${ORDER_SERVICE_TOKEN:-local_dev_order_wallet_token_change_me}
+      WALLET_SERVICE_URL: http://wallet-service:8000
+      MARKET_SERVICE_URL: http://market-service:8000
+      PORTFOLIO_GRPC_TARGET: portfolio-service:50054
+      MARKET_GRPC_TARGET: market-service:50052
+      RISK_GRPC_PORT: "50051"
+      RISK_MARKET_DATA_MAX_AGE_SECONDS: "5"
+    depends_on:
+      database-migrations:
+        condition: service_completed_successfully
+      auth-key-init:
+        condition: service_completed_successfully
+      wallet-service:
+        condition: service_healthy
+      portfolio-service:
+        condition: service_healthy
+      market-service:
+        condition: service_healthy
+    expose:
+      - "50051"
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import grpc; from grpc_health.v1 import health_pb2, health_pb2_grpc; channel=grpc.insecure_channel('127.0.0.1:50051'); health_pb2_grpc.HealthStub(channel).Check(health_pb2.HealthCheckRequest(service='fintech.trading.v1.RiskService'), timeout=2)" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - data_private
+      - risk_private
+      - market_private
+    volumes:
+      - auth_public_keys:/keys:ro
+
+  market-service:
+    build:
+      context: .
+      dockerfile: services/market-service/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://fintech_app:${POSTGRES_PASSWORD:-local_dev_only_password}@postgres:5432/${POSTGRES_DB:-fintech}
+      SERVICE_NAME: market-service
+      ENVIRONMENT: development
+      REDIS_URL: redis://redis:6379/0
+      SIMULATOR_SEED: ${SIMULATOR_SEED:-fintech-sim-v1}
+      TICK_INTERVAL_SECONDS: ${TICK_INTERVAL_SECONDS:-1}
+      GRPC_PORT: "50052"
+    depends_on:
+      database-migrations:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    expose:
+      - "8000"
+      - "50052"
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - gateway_private
+      - data_private
+      - market_private
+
+  ticker-service:
+    build:
+      context: .
+      dockerfile: services/ticker-service/Dockerfile
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      ALLOWED_ORIGINS: ${TICKER_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:8080}
+      MAX_SUBSCRIBED_INSTRUMENTS: "20"
+      REDIS_BLOCK_MS: "1000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      market-service:
+        condition: service_healthy
+    expose:
+      - "8000"
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import os; from redis import Redis; assert Redis.from_url(os.environ['REDIS_URL'], socket_connect_timeout=2).ping()" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - gateway_private
+      - market_private
+
+  matching-engine:
+    build:
+      context: .
+      dockerfile: services/matching-engine/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://fintech_app:${POSTGRES_PASSWORD:-local_dev_only_password}@postgres:5432/${POSTGRES_DB:-fintech}
+      ENVIRONMENT: development
+      GRPC_PORT: "50053"
+      ORDER_SERVICE_TOKEN: ${ORDER_SERVICE_TOKEN:-local_dev_order_wallet_token_change_me}
+      MARKET_GRPC_TARGET: market-service:50052
+    depends_on:
+      database-migrations:
+        condition: service_completed_successfully
+      market-service:
+        condition: service_healthy
+    expose:
+      - "50053"
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import grpc; from grpc_health.v1 import health_pb2, health_pb2_grpc; c=grpc.insecure_channel('127.0.0.1:50053'); health_pb2_grpc.HealthStub(c).Check(health_pb2.HealthCheckRequest(service='fintech.trading.v1.MatchingService'), timeout=3)" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - data_private
+      - market_private
+
+  portfolio-service:
+    build:
+      context: .
+      dockerfile: services/portfolio-service/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://fintech_app:${POSTGRES_PASSWORD:-local_dev_only_password}@postgres:5432/${POSTGRES_DB:-fintech}
+      SERVICE_NAME: portfolio-service
+      ENVIRONMENT: development
+      AUTH_ALLOW_EPHEMERAL_KEYS: "false"
+      JWT_PUBLIC_KEY_FILE: /keys/public.pem
+      JWT_ISSUER: fintech-trading-platform
+      JWT_AUDIENCE: fintech-trading-platform-client
+      ORDER_SERVICE_TOKEN: ${ORDER_SERVICE_TOKEN:-local_dev_order_wallet_token_change_me}
+      WALLET_SERVICE_URL: http://wallet-service:8000
+      MARKET_SERVICE_URL: http://market-service:8000
+      MARKET_DATA_MAX_AGE_SECONDS: "5"
+      GRPC_PORT: "50054"
+    depends_on:
+      database-migrations:
+        condition: service_completed_successfully
+      auth-key-init:
+        condition: service_completed_successfully
+      market-service:
+        condition: service_healthy
+      wallet-service:
+        condition: service_healthy
+    expose:
+      - "50054"
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import grpc; from grpc_health.v1 import health_pb2, health_pb2_grpc; c=grpc.insecure_channel('127.0.0.1:50054'); health_pb2_grpc.HealthStub(c).Check(health_pb2.HealthCheckRequest(service='fintech.trading.v1.PortfolioService'), timeout=3)" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - gateway_private
+      - data_private
+    volumes:
+      - auth_public_keys:/keys:ro
+
+networks:
+  gateway_private:
+    driver: bridge
+    internal: true
+
+  data_private:
+    driver: bridge
+    internal: true
+
+  risk_private:
+    driver: bridge
+    internal: true
+
+  market_private:
+    driver: bridge
+    internal: true
+
+volumes:
+  postgres_data:
+  auth_keys:
+  auth_public_keys:
+  redis_market_data:

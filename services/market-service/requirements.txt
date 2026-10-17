@@ -1,0 +1,12 @@
+fastapi==0.120.0
+grpcio==1.76.0
+grpcio-health-checking==1.76.0
+grpcio-tools==1.76.0
+httpx==0.28.1
+psycopg[binary]==3.2.12
+pydantic==2.12.3
+pydantic-settings==2.11.0
+pytest==8.4.2
+redis==6.4.0
+SQLAlchemy==2.0.44
+uvicorn[standard]==0.38.0

@@ -1,0 +1,108 @@
+syntax = "proto3";
+
+package fintech.trading.v1;
+
+option go_package = "github.com/fintech-trading-platform/gen/market/v1;marketv1";
+option java_multiple_files = true;
+option java_package = "com.fintech.trading.market.v1";
+option csharp_namespace = "Fintech.Trading.Market.V1";
+
+import "google/protobuf/timestamp.proto";
+
+enum InstrumentStatus {
+	INSTRUMENT_STATUS_UNSPECIFIED = 0;
+	INSTRUMENT_STATUS_ACTIVE = 1;
+	INSTRUMENT_STATUS_HALTED = 2;
+	INSTRUMENT_STATUS_SUSPENDED = 3;
+	INSTRUMENT_STATUS_DELISTED = 4;
+}
+
+enum PriceSide {
+	PRICE_SIDE_UNSPECIFIED = 0;
+	PRICE_SIDE_BID = 1;
+	PRICE_SIDE_ASK = 2;
+}
+
+message DecimalValue {
+	string value = 1;
+	uint32 scale = 2;
+}
+
+message Instrument {
+	string instrument_id = 1;
+	string symbol = 2;
+	string base_asset = 3;
+	string quote_asset = 4;
+	string venue = 5;
+	DecimalValue price_increment = 6;
+	DecimalValue quantity_increment = 7;
+	DecimalValue minimum_order_quantity = 8;
+	DecimalValue maximum_order_quantity = 9;
+	InstrumentStatus status = 10;
+	google.protobuf.Timestamp updated_at = 11;
+}
+
+message MarketTick {
+	string tick_id = 1;
+	string instrument_id = 2;
+	string symbol = 3;
+	DecimalValue bid_price = 4;
+	DecimalValue ask_price = 5;
+	DecimalValue last_price = 6;
+	DecimalValue bid_quantity = 7;
+	DecimalValue ask_quantity = 8;
+	DecimalValue last_quantity = 9;
+	DecimalValue volume_24h = 10;
+	DecimalValue high_24h = 11;
+	DecimalValue low_24h = 12;
+	google.protobuf.Timestamp event_time = 13;
+	string source = 14;
+	uint64 sequence = 15;
+}
+
+message OrderBookLevel {
+	PriceSide side = 1;
+	DecimalValue price = 2;
+	DecimalValue quantity = 3;
+	uint32 order_count = 4;
+}
+
+message OrderBookSnapshot {
+	string snapshot_id = 1;
+	string instrument_id = 2;
+	repeated OrderBookLevel bids = 3;
+	repeated OrderBookLevel asks = 4;
+	google.protobuf.Timestamp event_time = 5;
+	uint64 sequence = 6;
+}
+
+message SubscribeMarketRequest {
+	repeated string instrument_ids = 1;
+	uint32 depth = 2;
+	uint64 from_sequence = 3;
+	string correlation_id = 4;
+}
+
+message MarketEvent {
+	oneof event {
+		MarketTick tick = 1;
+		OrderBookSnapshot order_book = 2;
+	}
+}
+
+message ListInstrumentsRequest {
+	InstrumentStatus status = 1;
+	string venue = 2;
+	string correlation_id = 3;
+}
+
+message ListInstrumentsResponse {
+	repeated Instrument instruments = 1;
+	string correlation_id = 2;
+}
+
+service MarketDataService {
+	rpc ListInstruments(ListInstrumentsRequest) returns (ListInstrumentsResponse);
+	rpc StreamMarketData(SubscribeMarketRequest) returns (stream MarketEvent);
+	rpc GetOrderBook(SubscribeMarketRequest) returns (OrderBookSnapshot);
+}

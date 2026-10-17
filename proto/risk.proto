@@ -1,0 +1,112 @@
+syntax = "proto3";
+
+package fintech.trading.v1;
+
+option go_package = "github.com/fintech-trading-platform/gen/risk/v1;riskv1";
+option java_multiple_files = true;
+option java_package = "com.fintech.trading.risk.v1";
+option csharp_namespace = "Fintech.Trading.Risk.V1";
+
+import "google/protobuf/timestamp.proto";
+import "market.proto";
+import "matching.proto";
+
+enum RiskDecision {
+	RISK_DECISION_UNSPECIFIED = 0;
+	RISK_DECISION_APPROVED = 1;
+	RISK_DECISION_REJECTED = 2;
+	RISK_DECISION_REVIEW = 3;
+}
+
+enum RiskFailureCode {
+	RISK_FAILURE_CODE_UNSPECIFIED = 0;
+	RISK_FAILURE_CODE_INSUFFICIENT_MARGIN = 1;
+	RISK_FAILURE_CODE_LEVERAGE_LIMIT = 2;
+	RISK_FAILURE_CODE_DRAWDOWN_LIMIT = 3;
+	RISK_FAILURE_CODE_COUNTERPARTY_LIMIT = 4;
+	RISK_FAILURE_CODE_INSTRUMENT_RESTRICTED = 5;
+	RISK_FAILURE_CODE_ACCOUNT_SUSPENDED = 6;
+	RISK_FAILURE_CODE_STALE_MARKET_DATA = 7;
+	RISK_FAILURE_CODE_DUPLICATE_REQUEST = 8;
+	RISK_FAILURE_CODE_INVALID_ORDER = 9;
+	RISK_FAILURE_CODE_INVALID_PRICE = 10;
+	RISK_FAILURE_CODE_QUANTITY_LIMIT = 11;
+	RISK_FAILURE_CODE_ORDER_VALUE_LIMIT = 12;
+	RISK_FAILURE_CODE_POSITION_LIMIT = 13;
+	RISK_FAILURE_CODE_POLICY_UNAVAILABLE = 14;
+	RISK_FAILURE_CODE_TRADING_DISABLED = 15;
+}
+
+message RiskCheckRequest {
+	string request_id = 1;
+	string account_id = 2;
+	OrderRequest order = 3;
+	DecimalValue mark_price = 4;
+	DecimalValue account_equity = 5;
+	DecimalValue available_margin = 6;
+	DecimalValue current_exposure = 7;
+	DecimalValue maximum_leverage = 8;
+	DecimalValue current_drawdown = 9;
+	DecimalValue maximum_drawdown = 10;
+	string counterparty_id = 11;
+	string idempotency_key = 12;
+	string correlation_id = 13;
+	google.protobuf.Timestamp evaluated_at = 14;
+	google.protobuf.Timestamp market_data_at = 15;
+	DecimalValue current_position_quantity = 16;
+	DecimalValue pending_order_exposure = 17;
+}
+
+message RiskCheckResponse {
+	string request_id = 1;
+	RiskDecision decision = 2;
+	RiskFailureCode failure_code = 3;
+	string failure_message = 4;
+	DecimalValue required_margin = 5;
+	DecimalValue projected_exposure = 6;
+	DecimalValue projected_leverage = 7;
+	DecimalValue projected_drawdown = 8;
+	string policy_version = 9;
+	string correlation_id = 10;
+	google.protobuf.Timestamp evaluated_at = 11;
+	string decision_id = 12;
+}
+
+message LinkOrderDecisionRequest {
+	string decision_id = 1;
+	string account_id = 2;
+	string order_id = 3;
+	string idempotency_key = 4;
+	string correlation_id = 5;
+}
+
+message LinkOrderDecisionResponse {
+	bool linked = 1;
+	string failure_code = 2;
+	string failure_message = 3;
+	string correlation_id = 4;
+	google.protobuf.Timestamp linked_at = 5;
+}
+
+message RiskPolicyRequest {
+	string account_id = 1;
+	string instrument_id = 2;
+	string correlation_id = 3;
+}
+
+message RiskPolicyResponse {
+	string account_id = 1;
+	DecimalValue maximum_leverage = 2;
+	DecimalValue maximum_drawdown = 3;
+	DecimalValue maximum_position_value = 4;
+	DecimalValue maximum_order_value = 5;
+	bool trading_enabled = 6;
+	string policy_version = 7;
+	google.protobuf.Timestamp effective_at = 8;
+}
+
+service RiskService {
+	rpc CheckOrder(RiskCheckRequest) returns (RiskCheckResponse);
+	rpc GetRiskPolicy(RiskPolicyRequest) returns (RiskPolicyResponse);
+	rpc LinkOrderDecision(LinkOrderDecisionRequest) returns (LinkOrderDecisionResponse);
+}
