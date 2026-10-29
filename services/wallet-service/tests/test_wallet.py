@@ -22,10 +22,13 @@ TestingSessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commi
 @pytest.fixture(scope="session", autouse=True)
 def setup_test_schema():
     """Ensure wallet tables exist for tests."""
-    with engine.connect() as conn:
-        # Tables should already exist from migrations; this is a safety check
-        result = conn.execute(text("SELECT COUNT(*) FROM wallet_accounts"))
-        assert result.scalar() >= 0
+    try:
+        with engine.connect() as conn:
+            # Tables should already exist from migrations; this is a safety check
+            result = conn.execute(text("SELECT COUNT(*) FROM wallet_accounts"))
+            assert result.scalar() >= 0
+    except Exception as error:  # pragma: no cover - depends on the local environment
+        pytest.skip(f"Needs a migrated PostgreSQL at {TEST_DB_URL}: {error}")
 
 
 @pytest.fixture()
@@ -48,7 +51,7 @@ def client(db_session):
     os.environ["AUTH_ALLOW_EPHEMERAL_KEYS"] = "true"
     os.environ["ENVIRONMENT"] = "development"
 
-    from app.main import SessionLocal, app
+    from app.main import app
 
     settings = ServiceSettings(
         database_url=os.getenv("DATABASE_URL", TEST_DB_URL),

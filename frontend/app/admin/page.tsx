@@ -1,0 +1,211 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { AppShell } from "../../components/AppShell";
+import { Button } from "../../components/ui/Button";
+import { Card } from "../../components/ui/Card";
+import { Loading } from "../../components/ui/Loading";
+import { api } from "../../lib/api";
+import type { AuditEvent, WithdrawalReview } from "../../lib/types";
+
+function describe(event: AuditEvent): string {
+  if (!event.metadata) return event.resource_id ?? "-";
+  const text = JSON.stringify(event.metadata);
+  return text.length > 88 ? `${text.slice(0, 88)}...` : text;
+}
+
+export default function AdminPage() {
+  const [role, setRole] = useState<string | null>(null);
+  const [queue, setQueue] = useState<WithdrawalReview[]>([]);
+  const [events, setEvents] = useState<AuditEvent[]>([]);
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    const profile = await api.getProfile().catch(() => null);
+    setRole(profile?.role ?? "trader");
+    if (profile?.role === "admin") {
+      const [nextQueue, nextEvents] = await Promise.all([
+        api.getPendingWithdrawals().catch(() => []),
+        api.getAuditEvents({ limit: 40 }).catch(() => []),
+      ]);
+      setQueue(nextQueue);
+      setEvents(nextEvents);
+    }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function decide(item: WithdrawalReview, approve: boolean) {
+    setBusyId(item.transaction_id);
+    setError(null);
+    setNotice(null);
+    try {
+      const note = notes[item.transaction_id];
+      const result = approve
+        ? await api.approveWithdrawal(item.transaction_id, note)
+        : await api.rejectWithdrawal(item.transaction_id, note);
+      setNotice(
+        `${approve ? "Approved" : "Rejected"} ${result.amount} ${result.asset} for ${item.username}`
+      );
+      setNotes((current) => {
+        const next = { ...current };
+        delete next[item.transaction_id];
+        return next;
+      });
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The decision could not be recorded");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  if (loading) {
+    return (
+      <AppShell>
+        <Loading label="Loading operator console" />
+      </AppShell>
+    );
+  }
+
+  if (role !== "admin") {
+    return (
+      <AppShell>
+        <h1>Operator console</h1>
+        <Card title="Operator access required" eyebrow="Restricted">
+          <p className="muted">
+            Withdrawal review and the compliance log are limited to platform operators. This account
+            holds the <strong>trader</strong> role, and the endpoints behind this page reject it
+            independently of what the browser renders.
+          </p>
+        </Card>
+      </AppShell>
+    );
+  }
+
+  return (
+    <AppShell>
+      <h1>Operator console</h1>
+      <p className="muted">
+        Withdrawals at or above the review threshold hold their amount in locked until an operator
+        decides. The decision, the money movement and the audit entry commit together, so the log
+        can never claim a payout the wallet did not make.
+      </p>
+
+      {notice && <p className="muted">{notice}</p>}
+      {error && <p className="error">{error}</p>}
+
+      <div className="grid">
+        <Card title="Withdrawal queue" eyebrow={`${queue.length} awaiting review`}>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Requested</th>
+                  <th>User</th>
+                  <th>Amount</th>
+                  <th>Reference</th>
+                  <th>Decision</th>
+                </tr>
+              </thead>
+              <tbody>
+                {queue.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="muted">
+                      Nothing is waiting. New withdrawal requests appear here.
+                    </td>
+                  </tr>
+                )}
+                {queue.map((item) => (
+                  <tr key={item.transaction_id}>
+                    <td>{new Date(item.created_at).toLocaleString()}</td>
+                    <td>
+                      {item.username}
+                      <small className="muted"> {item.email}</small>
+                    </td>
+                    <td>
+                      {item.amount} {item.asset}
+                    </td>
+                    <td>{item.reference ?? "-"}</td>
+                    <td>
+                      <div className="form-row">
+                        <input
+                          value={notes[item.transaction_id] ?? ""}
+                          onChange={(event) =>
+                            setNotes((current) => ({
+                              ...current,
+                              [item.transaction_id]: event.target.value,
+                            }))
+                          }
+                          placeholder="note (optional)"
+                          maxLength={255}
+                          disabled={busyId === item.transaction_id}
+                        />
+                        <Button
+                          onClick={() => decide(item, true)}
+                          disabled={busyId === item.transaction_id}
+                        >
+                          Approve
+                        </Button>
+                        <Button
+                          className="secondary"
+                          onClick={() => decide(item, false)}
+                          disabled={busyId === item.transaction_id}
+                        >
+                          Reject
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+
+        <Card title="Compliance log" eyebrow="Newest first">
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>When</th>
+                  <th>Event</th>
+                  <th>Result</th>
+                  <th>Actor</th>
+                  <th>Detail</th>
+                </tr>
+              </thead>
+              <tbody>
+                {events.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="muted">
+                      No audit events recorded yet.
+                    </td>
+                  </tr>
+                )}
+                {events.map((event) => (
+                  <tr key={event.id}>
+                    <td>{new Date(event.created_at).toLocaleString()}</td>
+                    <td>{event.event_type}</td>
+                    <td className={event.result === "success" ? "" : "error"}>{event.result}</td>
+                    <td>{event.actor_user_id ? event.actor_user_id.slice(0, 8) : "system"}</td>
+                    <td>
+                      <small>{describe(event)}</small>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      </div>
+    </AppShell>
+  );
+}

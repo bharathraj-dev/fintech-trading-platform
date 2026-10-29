@@ -10,7 +10,7 @@ import grpc
 import httpx
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import sessionmaker
 
 from common.crypto import TokenVerifier
 from database.models import (
@@ -172,7 +172,7 @@ class PortfolioServicer(portfolio_pb2_grpc.PortfolioServiceServicer):
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
             raise MatchingErrorProxy("Wallet balances are unavailable") from error
 
-    def _portfolio(self, account_id: UUID, token: str):
+    def _position_rows(self, account_id: UUID) -> list[tuple[Position, Instrument | None]]:
         with self.session_factory() as session:
             positions = session.scalars(
                 select(Position).where(Position.user_id == account_id).order_by(Position.instrument_id)
@@ -182,7 +182,98 @@ class PortfolioServicer(portfolio_pb2_grpc.PortfolioServiceServicer):
                 instrument.id: instrument
                 for instrument in session.scalars(select(Instrument).where(Instrument.id.in_(instrument_ids))).all()
             } if instrument_ids else {}
-            position_rows = [(position, instruments.get(position.instrument_id)) for position in positions]
+            return [(position, instruments.get(position.instrument_id)) for position in positions]
+
+    def _record_deposited_positions(self, account_id: UUID, token: str, position_rows) -> bool:
+        """Record base assets that reached the wallet without ever touching the book.
+
+        Funding credits a wallet balance but no position row, so a holder would see an
+        empty portfolio until their first settled trade. The wallet is authoritative for
+        what is held, so a missing row is opened at the current mark price - a neutral
+        basis, because funding never records what the asset cost. Returns True when a row
+        was written and the caller should re-read.
+        """
+        try:
+            balances = self._wallet_balances(token)
+        except MatchingErrorProxy:
+            logger.warning("Deposit position sync skipped: wallet balances are unavailable", extra={"account_id": str(account_id)})
+            return False
+        held = {}
+        for balance in balances:
+            total = Decimal(balance["total"])
+            if total > ZERO:
+                held[balance["asset"]] = total
+        if not held:
+            return False
+        recorded = {position.instrument_id for position, _ in position_rows}
+        with self.session_factory() as session:
+            candidates = [
+                instrument
+                for instrument in session.scalars(
+                    select(Instrument).where(
+                        Instrument.base_asset.in_(sorted(held)),
+                        Instrument.status == "active",
+                    )
+                ).all()
+                if instrument.id not in recorded
+            ]
+        by_base_asset: dict[str, list[Instrument]] = {}
+        for instrument in candidates:
+            by_base_asset.setdefault(instrument.base_asset, []).append(instrument)
+        opening = []
+        for base_asset, instruments in by_base_asset.items():
+            if len(instruments) > 1:
+                logger.warning(
+                    "Deposit position sync skipped: several active instruments share base asset %s",
+                    base_asset,
+                    extra={"account_id": str(account_id)},
+                )
+                continue
+            instrument = instruments[0]
+            try:
+                mark_price, _ = self._market_snapshot(instrument.id, token)
+            except MatchingErrorProxy:
+                logger.warning(
+                    "Deposit position sync skipped: no mark price for instrument %s",
+                    instrument.id,
+                    extra={"account_id": str(account_id)},
+                )
+                continue
+            opening.append((instrument, held[base_asset], mark_price))
+        if not opening:
+            return False
+        created = False
+        with self.session_factory() as session, session.begin():
+            for instrument, quantity, mark_price in opening:
+                session.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
+                    {"lock_key": f"portfolio.position:{account_id}:{instrument.id}"},
+                )
+                if session.get(Position, (account_id, instrument.id)) is not None:
+                    continue
+                session.add(
+                    Position(
+                        user_id=account_id,
+                        instrument_id=instrument.id,
+                        quantity=quantity,
+                        average_entry_price=mark_price,
+                        realized_pnl=ZERO,
+                    )
+                )
+                created = True
+                logger.info(
+                    "Recorded deposited position for account %s instrument %s quantity %s",
+                    account_id,
+                    instrument.id,
+                    quantity,
+                    extra={"account_id": str(account_id)},
+                )
+        return created
+
+    def _portfolio(self, account_id: UUID, token: str):
+        position_rows = self._position_rows(account_id)
+        if self._record_deposited_positions(account_id, token, position_rows):
+            position_rows = self._position_rows(account_id)
 
         response = portfolio_pb2.GetPortfolioResponse(account_id=str(account_id))
         response_time = datetime.now(timezone.utc)
@@ -274,6 +365,11 @@ class PortfolioServicer(portfolio_pb2_grpc.PortfolioServiceServicer):
             side = matching_pb2.OrderSide.Name(request.side).removeprefix("ORDER_SIDE_").lower()
             if side not in {"buy", "sell"}:
                 raise ValueError("side must be BUY or SELL")
+            inventory_after = (
+                _decimal_value(request.inventory_after, "inventory_after")
+                if request.HasField("inventory_after")
+                else None
+            )
         except (ValueError, TypeError) as error:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(error))
 
@@ -336,7 +432,7 @@ class PortfolioServicer(portfolio_pb2_grpc.PortfolioServiceServicer):
                 position = session.get(Position, (account_id, instrument_id))
                 current = PositionValues(position.quantity, position.average_entry_price, position.realized_pnl) if position else None
                 try:
-                    updated = apply_fill(current, side, quantity, price)
+                    updated = apply_fill(current, side, quantity, price, inventory_after)
                 except PortfolioMathError as error:
                     context.abort(grpc.StatusCode.FAILED_PRECONDITION, str(error))
                 if position is None:

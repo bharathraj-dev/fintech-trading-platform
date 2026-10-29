@@ -8,6 +8,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from common.audit import record_audit
 from database.models import (
     Balance,
     IdempotencyKey,
@@ -462,6 +463,23 @@ def consume_order_reservation(
     )
     session.add(consumption)
     session.flush()
+    record_audit(
+        session,
+        "wallet.fill_settled",
+        actor_user_id=user_id,
+        resource_type="execution",
+        resource_id=execution_id,
+        correlation_id=correlation_id,
+        metadata={
+            "side": reservation.side,
+            "executed_quantity": str(executed_quantity),
+            "execution_price": str(execution_price),
+            "settled_quote_amount": str(settled_quote_amount),
+            "source_asset": source_asset,
+            "destination_asset": destination_asset,
+            "released_surplus": str(released_surplus),
+        },
+    )
     return _consumption_payload(consumption, reservation, session, correlation_id, False)
 
 

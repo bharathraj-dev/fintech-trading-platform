@@ -1,10 +1,8 @@
 import logging
 import threading
-import time
 from hmac import compare_digest
 
 import grpc
-from google.protobuf.json_format import ParseDict
 from sqlalchemy.exc import SQLAlchemyError
 
 from generated import market_pb2, matching_pb2

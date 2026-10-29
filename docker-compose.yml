@@ -22,12 +22,12 @@ services:
         condition: service_healthy
       ticker-service:
         condition: service_healthy
+      dashboard-service:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
     ports:
-      - target: 8080
-        published: "8080"
-        host_ip: 127.0.0.1
-        protocol: tcp
-        mode: host
+      - "127.0.0.1:8080:8080"
     healthcheck:
       test: [ "CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:8080/health" ]
       interval: 10s
@@ -35,6 +35,7 @@ services:
       retries: 5
     networks:
       - gateway_private
+      - edge_public
 
   postgres:
     image: postgres:16.4-alpine
@@ -134,6 +135,8 @@ services:
       JWT_PUBLIC_KEY_FILE: /keys/public.pem
       JWT_ISSUER: fintech-trading-platform
       JWT_AUDIENCE: fintech-trading-platform-client
+      ORDER_SERVICE_TOKEN: ${ORDER_SERVICE_TOKEN:-local_dev_order_wallet_token_change_me}
+      REQUIRE_KYC_FOR_TRADING: ${REQUIRE_KYC_FOR_TRADING:-false}
     depends_on:
       database-migrations:
         condition: service_completed_successfully
@@ -166,6 +169,10 @@ services:
       JWT_ISSUER: fintech-trading-platform
       JWT_AUDIENCE: fintech-trading-platform-client
       ORDER_SERVICE_TOKEN: ${ORDER_SERVICE_TOKEN:-local_dev_order_wallet_token_change_me}
+      MAXIMUM_DEPOSIT_AMOUNT: ${MAXIMUM_DEPOSIT_AMOUNT:-1000000}
+      MAXIMUM_WITHDRAWAL_AMOUNT: ${MAXIMUM_WITHDRAWAL_AMOUNT:-1000000}
+      WITHDRAWAL_APPROVAL_THRESHOLD: ${WITHDRAWAL_APPROVAL_THRESHOLD:-0}
+      REQUIRE_KYC_FOR_TRADING: ${REQUIRE_KYC_FOR_TRADING:-false}
     depends_on:
       database-migrations:
         condition: service_completed_successfully
@@ -284,6 +291,41 @@ services:
       - gateway_private
       - market_private
 
+  agent-service:
+    build:
+      context: .
+      dockerfile: services/agent-service/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://fintech_app:${POSTGRES_PASSWORD:-local_dev_only_password}@postgres:5432/${POSTGRES_DB:-fintech}
+      SERVICE_NAME: agent-service
+      ENVIRONMENT: development
+      AUTH_ALLOW_EPHEMERAL_KEYS: "false"
+      JWT_PRIVATE_KEY_FILE: /keys/private.pem
+      JWT_PUBLIC_KEY_FILE: /keys/public.pem
+      JWT_ISSUER: fintech-trading-platform
+      JWT_AUDIENCE: fintech-trading-platform-client
+      # Optional. Leave LLM_API_KEY blank to run on the deterministic engine.
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+    depends_on:
+      database-migrations:
+        condition: service_completed_successfully
+      auth-key-init:
+        condition: service_completed_successfully
+    expose:
+      - "8000"
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - gateway_private
+      - data_private
+    volumes:
+      - auth_keys:/keys:ro
+
   matching-engine:
     build:
       context: .
@@ -326,6 +368,9 @@ services:
       WALLET_SERVICE_URL: http://wallet-service:8000
       MARKET_SERVICE_URL: http://market-service:8000
       MARKET_DATA_MAX_AGE_SECONDS: "5"
+      RECONCILIATION_ENABLED: ${RECONCILIATION_ENABLED:-true}
+      RECONCILIATION_INTERVAL_SECONDS: ${RECONCILIATION_INTERVAL_SECONDS:-300}
+      RECONCILIATION_REPAIR: ${RECONCILIATION_REPAIR:-true}
       GRPC_PORT: "50054"
     depends_on:
       database-migrations:
@@ -349,7 +394,210 @@ services:
     volumes:
       - auth_public_keys:/keys:ro
 
+  order-service:
+    build:
+      context: .
+      dockerfile: services/order-service/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://fintech_app:${POSTGRES_PASSWORD:-local_dev_only_password}@postgres:5432/${POSTGRES_DB:-fintech}
+      SERVICE_NAME: order-service
+      ENVIRONMENT: development
+      AUTH_ALLOW_EPHEMERAL_KEYS: "false"
+      JWT_PUBLIC_KEY_FILE: /keys/public.pem
+      JWT_ISSUER: fintech-trading-platform
+      JWT_AUDIENCE: fintech-trading-platform-client
+      ORDER_SERVICE_TOKEN: ${ORDER_SERVICE_TOKEN:-local_dev_order_wallet_token_change_me}
+      REQUIRE_KYC_FOR_TRADING: ${REQUIRE_KYC_FOR_TRADING:-false}
+      WALLET_SERVICE_URL: http://wallet-service:8000
+      MATCHING_GRPC_TARGET: matching-engine:50053
+      PORTFOLIO_GRPC_TARGET: portfolio-service:50054
+      RISK_GRPC_TARGET: risk-service:50051
+      ORDER_RECONCILIATION_ENABLED: ${ORDER_RECONCILIATION_ENABLED:-true}
+      ORDER_RECONCILIATION_INTERVAL_SECONDS: ${ORDER_RECONCILIATION_INTERVAL_SECONDS:-60}
+    depends_on:
+      database-migrations:
+        condition: service_completed_successfully
+      auth-key-init:
+        condition: service_completed_successfully
+      wallet-service:
+        condition: service_healthy
+      matching-engine:
+        condition: service_healthy
+    expose:
+      - "8000"
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - gateway_private
+      - data_private
+      - risk_private
+      - market_private
+    volumes:
+      - auth_public_keys:/keys:ro
+
+  settlement-service:
+    build:
+      context: .
+      dockerfile: services/settlement-service/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://fintech_app:${POSTGRES_PASSWORD:-local_dev_only_password}@postgres:5432/${POSTGRES_DB:-fintech}
+      SERVICE_NAME: settlement-service
+      ENVIRONMENT: development
+      ORDER_SERVICE_TOKEN: ${ORDER_SERVICE_TOKEN:-local_dev_order_wallet_token_change_me}
+      WALLET_SERVICE_URL: http://wallet-service:8000
+      PORTFOLIO_GRPC_TARGET: portfolio-service:50054
+      SETTLEMENT_POLL_SECONDS: ${SETTLEMENT_POLL_SECONDS:-1}
+    depends_on:
+      database-migrations:
+        condition: service_completed_successfully
+      wallet-service:
+        condition: service_healthy
+      portfolio-service:
+        condition: service_healthy
+    expose:
+      - "8000"
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - gateway_private
+      - data_private
+
+  ledger-service:
+    build:
+      context: .
+      dockerfile: services/ledger-service/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://fintech_app:${POSTGRES_PASSWORD:-local_dev_only_password}@postgres:5432/${POSTGRES_DB:-fintech}
+      SERVICE_NAME: ledger-service
+      ENVIRONMENT: development
+      AUTH_ALLOW_EPHEMERAL_KEYS: "false"
+      ORDER_SERVICE_TOKEN: ${ORDER_SERVICE_TOKEN:-local_dev_order_wallet_token_change_me}
+      JWT_PUBLIC_KEY_FILE: /keys/public.pem
+      JWT_ISSUER: fintech-trading-platform
+      JWT_AUDIENCE: fintech-trading-platform-client
+    depends_on:
+      database-migrations:
+        condition: service_completed_successfully
+      auth-key-init:
+        condition: service_completed_successfully
+    expose:
+      - "8000"
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - gateway_private
+      - data_private
+    volumes:
+      - auth_public_keys:/keys:ro
+
+  dashboard-service:
+    build:
+      context: .
+      dockerfile: services/dashboard-service/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://fintech_app:${POSTGRES_PASSWORD:-local_dev_only_password}@postgres:5432/${POSTGRES_DB:-fintech}
+      SERVICE_NAME: dashboard-service
+      ENVIRONMENT: development
+      AUTH_ALLOW_EPHEMERAL_KEYS: "false"
+      JWT_PUBLIC_KEY_FILE: /keys/public.pem
+      JWT_ISSUER: fintech-trading-platform
+      JWT_AUDIENCE: fintech-trading-platform-client
+    depends_on:
+      database-migrations:
+        condition: service_completed_successfully
+      auth-key-init:
+        condition: service_completed_successfully
+    expose:
+      - "8000"
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - gateway_private
+      - data_private
+    volumes:
+      - auth_public_keys:/keys:ro
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # The console is served through the edge proxy, so the API and GraphQL
+        # endpoints are same-origin and no CORS preflight is involved.
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
+        NEXT_PUBLIC_GRAPHQL_URL: ${NEXT_PUBLIC_GRAPHQL_URL:-http://localhost:8080/graphql}
+    expose:
+      - "3000"
+    healthcheck:
+      test: [ "CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:3000/" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - gateway_private
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle
+    volumes:
+      - ./infrastructure/monitoring/prometheus:/etc/prometheus:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    healthcheck:
+      test: [ "CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:9090/-/ready" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - gateway_private
+      - edge_public
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    volumes:
+      - ./infrastructure/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3001:3000"
+    healthcheck:
+      test: [ "CMD-SHELL", "wget --spider --quiet http://127.0.0.1:3000/api/health || exit 1" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - gateway_private
+      - edge_public
+
 networks:
+  # Host-facing services live on a non-internal network: Docker will not
+  # publish ports for a container whose only network is marked internal.
+  edge_public:
+    driver: bridge
+
   gateway_private:
     driver: bridge
     internal: true
@@ -371,3 +619,5 @@ volumes:
   auth_keys:
   auth_public_keys:
   redis_market_data:
+  prometheus_data:
+  grafana_data:

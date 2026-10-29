@@ -53,6 +53,24 @@ POLICY = RiskPolicy(
     policy_version="test-v1",
 )
 
+SPOT_ONLY_RULES = InstrumentRules(
+    status="active",
+    minimum_order_quantity=Decimal("0.0100"),
+    maximum_order_quantity=Decimal("100.0000"),
+    quantity_increment=Decimal("0.0100"),
+    price_increment=Decimal("0.0100"),
+    allow_short=False,
+)
+
+SHORTABLE_RULES = InstrumentRules(
+    status="active",
+    minimum_order_quantity=Decimal("0.0100"),
+    maximum_order_quantity=Decimal("100.0000"),
+    quantity_increment=Decimal("0.0100"),
+    price_increment=Decimal("0.0100"),
+    allow_short=True,
+)
+
 
 def test_approves_order_and_calculates_exact_margin():
     result = evaluate_order(make_order(), RULES, POLICY, NOW, timedelta(seconds=5))
@@ -91,6 +109,66 @@ def test_rejects_missing_policy_closed():
 
     assert result.decision == "rejected"
     assert result.failure_code == "RISK_FAILURE_CODE_POLICY_UNAVAILABLE"
+
+
+def test_spot_only_instrument_rejects_opening_a_short_position():
+    """allow_short=False is the spot model: you cannot sell what you do not hold."""
+    result = evaluate_order(
+        make_order(side="sell", quantity=Decimal("1.0000")),
+        SPOT_ONLY_RULES,
+        POLICY,
+        NOW,
+        timedelta(seconds=5),
+    )
+
+    assert result.decision == "rejected"
+    assert result.failure_code == "RISK_FAILURE_CODE_POSITION_LIMIT"
+    assert "spot-only" in result.failure_message.lower()
+
+
+def test_spot_only_instrument_allows_selling_an_existing_position():
+    result = evaluate_order(
+        make_order(
+            side="sell",
+            quantity=Decimal("0.5000"),
+            current_position_quantity=Decimal("1.0000"),
+        ),
+        SPOT_ONLY_RULES,
+        POLICY,
+        NOW,
+        timedelta(seconds=5),
+    )
+
+    assert result.decision == "approved"
+
+
+def test_spot_only_instrument_allows_closing_the_whole_position():
+    result = evaluate_order(
+        make_order(
+            side="sell",
+            quantity=Decimal("1.0000"),
+            current_position_quantity=Decimal("1.0000"),
+        ),
+        SPOT_ONLY_RULES,
+        POLICY,
+        NOW,
+        timedelta(seconds=5),
+    )
+
+    assert result.decision == "approved"
+
+
+def test_shortable_instrument_allows_opening_a_short_position():
+    """Leverage is opt-in per instrument, never a global default."""
+    result = evaluate_order(
+        make_order(side="sell", quantity=Decimal("1.0000")),
+        SHORTABLE_RULES,
+        POLICY,
+        NOW,
+        timedelta(seconds=5),
+    )
+
+    assert result.decision == "approved"
 
 
 def test_rejects_inactive_instrument():

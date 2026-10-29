@@ -111,8 +111,10 @@ def get_snapshot(instrument_id: UUID, session: Session = Depends(get_session)):
 @router.get("/candles/{instrument_id}", response_model=list[MarketCandleResponse])
 def get_candles(
     instrument_id: UUID,
-    interval: Literal["1m", "5m", "1h"] = "1m",
-    limit: int = Query(default=120, ge=1, le=1000),
+    interval: Literal["1m", "5m", "1h", "1d"] = "1m",
+    # Fifteen years of daily bars is ~3,900 rows, so the ceiling has to clear that
+    # while intraday reads stay small.
+    limit: int = Query(default=120, ge=1, le=6000),
     from_time: datetime | None = None,
     to_time: datetime | None = None,
     session: Session = Depends(get_session),

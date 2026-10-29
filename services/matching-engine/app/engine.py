@@ -1,5 +1,4 @@
 import hashlib
-import json
 from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
@@ -16,7 +15,6 @@ from database.models import (
     MatchingExecutionEvent,
     MatchingOrder,
     MatchingSequence,
-    Order,
 )
 from generated import market_pb2, matching_pb2
 
@@ -25,6 +23,8 @@ SCALE = Decimal("0.00000001")
 MAX_UINT64 = 18446744073709551615
 ACTIVE_STATES = ("accepted", "partially_filled")
 TERMINAL_STATES = ("filled", "cancelled", "rejected", "expired")
+SELF_TRADE_PREVENTED = "SELF_TRADE_PREVENTED"
+SELF_TRADE_MESSAGE = "Order would have matched your own resting order; cancel that order first"
 
 
 class MatchingError(Exception):
@@ -139,10 +139,18 @@ class MatchingEngine:
                 return self._status(session, matching_order)
 
             candidates = self._opposite_book(session, matching_order, lock=True)
+            # Refuse before any fill is recorded: a partial fill followed by a refusal
+            # would leave the caller holding both a trade and a rejection for one order.
+            if self._self_trade_blocked(matching_order, candidates):
+                matching_order.state = "rejected"
+                self._append_status(session, matching_order, now, SELF_TRADE_PREVENTED, SELF_TRADE_MESSAGE)
+                return self._status(session, matching_order, SELF_TRADE_PREVENTED, SELF_TRADE_MESSAGE)
             if order["time_in_force"] == "fok" and self._available_quantity(matching_order, candidates) < order["quantity"]:
                 matching_order.state = "rejected"
                 self._append_status(session, matching_order, now, "FOK_NOT_FILLED", "FOK order could not be filled in full")
-                return self._status(session, matching_order)
+                return self._status(
+                    session, matching_order, "FOK_NOT_FILLED", "FOK order could not be filled in full"
+                )
 
             self._execute(session, matching_order, candidates, now)
             if matching_order.remaining_quantity > ZERO:
@@ -291,7 +299,14 @@ class MatchingEngine:
                 order.priority_sequence = self._next_priority_sequence(session, instrument_id)
                 order.state = "accepted"
                 self._append_status(session, order, now)
-                self._execute(session, order, self._opposite_book(session, order, lock=True), now)
+                candidates = self._opposite_book(session, order, lock=True)
+                if self._self_trade_blocked(order, candidates):
+                    # The stop fired, but the only liquidity it could reach belongs to
+                    # the same account, so the order is refused rather than washed.
+                    order.state = "rejected"
+                    self._append_status(session, order, now, SELF_TRADE_PREVENTED, SELF_TRADE_MESSAGE)
+                    continue
+                self._execute(session, order, candidates, now)
                 if order.remaining_quantity == ZERO:
                     order.state = "filled"
                 elif order.time_in_force in {"ioc", "fok"}:
@@ -438,10 +453,35 @@ class MatchingEngine:
         floor = incoming.price_protection_price if incoming.order_type == "market" else incoming.limit_price
         return floor is not None and resting.limit_price >= floor
 
+    @staticmethod
+    def _self_trade_blocked(incoming: MatchingOrder, candidates: list[MatchingOrder]) -> bool:
+        """True when the incoming order would match its own account.
+
+        Walks the opposite book in the same price-time order ``_execute`` would and
+        stops at the first self order, because that is the point where the book would
+        otherwise trade with itself. Liquidity behind that point is irrelevant: the
+        order is refused, not partially filled. The resting order is left alone - it
+        was placed first and stays valid for everyone else.
+        """
+        remaining = incoming.quantity
+        for candidate in candidates:
+            if not MatchingEngine._crosses(incoming, candidate):
+                break
+            if candidate.account_id == incoming.account_id:
+                return True
+            remaining -= min(remaining, candidate.remaining_quantity)
+            if remaining <= ZERO:
+                break
+        return False
+
     def _available_quantity(self, incoming: MatchingOrder, candidates: list[MatchingOrder]) -> Decimal:
         remaining = incoming.quantity
         for candidate in candidates:
             if not self._crosses(incoming, candidate):
+                break
+            if candidate.account_id == incoming.account_id:
+                # Not liquidity for this caller, so the walk stops rather than
+                # counting past it to worse-priced orders from other accounts.
                 break
             remaining -= min(remaining, candidate.remaining_quantity)
             if remaining <= ZERO:

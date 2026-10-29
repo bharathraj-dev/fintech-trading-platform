@@ -5,6 +5,7 @@ import grpc
 import httpx
 import pytest
 
+pytest.importorskip("generated.market_pb2", reason="run `make gen-proto` first")
 from generated import market_pb2, market_pb2_grpc
 
 

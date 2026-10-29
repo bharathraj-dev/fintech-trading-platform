@@ -25,3 +25,8 @@ def health() -> JSONResponse:
     with SessionLocal() as session:
         result = check_database_health(session)
     return JSONResponse(status_code=200 if result.status == "healthy" else 503, content={"status": result.status, "service": settings.service_name, "detail": result.detail})
+
+# --- Prometheus metrics -------------------------------------------------------
+from common.metrics import install_metrics  # noqa: E402
+
+install_metrics(app, "auth-service")

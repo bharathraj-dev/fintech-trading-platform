@@ -4,7 +4,7 @@ from decimal import Decimal
 import pytest
 
 from simulator.instruments import SIMULATED_INSTRUMENTS
-from simulator.market_generator import CandleValues, generate_market_tick, update_candle
+from simulator.market_generator import generate_market_tick, update_candle
 
 
 def test_tick_generation_is_reproducible_and_timestamped():

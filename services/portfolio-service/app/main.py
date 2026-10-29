@@ -1,4 +1,5 @@
 import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import grpc
@@ -8,11 +9,11 @@ from sqlalchemy.orm import sessionmaker
 from common.crypto import TokenVerifier
 from common.logging import configure_logging
 from database.config import DatabaseSettings
-from database.health import check_database_health
 from database.session import create_database_engine
 from generated import portfolio_pb2_grpc
 
 from .config import PortfolioSettings
+from .reconcile import PositionReconciler
 from .service import PortfolioServicer
 
 logger = logging.getLogger(__name__)
@@ -40,12 +41,28 @@ def serve() -> None:
     health_servicer.set("fintech.trading.v1.PortfolioService", health_pb2.HealthCheckResponse.SERVING)
     if server.add_insecure_port(f"[::]:{settings.grpc_port}") == 0:
         raise RuntimeError("Unable to bind the Portfolio gRPC port")
+    reconciler = PositionReconciler(
+        session_factory=session_factory,
+        wallet_service_url=settings.wallet_service_url,
+        market_service_url=settings.market_service_url,
+        service_token=settings.order_service_token.get_secret_value(),
+        interval_seconds=settings.reconciliation_interval_seconds,
+        repair=settings.reconciliation_repair,
+    )
+    worker = None
+    if settings.reconciliation_enabled:
+        worker = threading.Thread(target=reconciler.serve, name="position-reconciler", daemon=True)
+        worker.start()
     server.start()
     try:
         server.wait_for_termination()
     finally:
+        reconciler.stop()
         server.stop(grace=5).wait()
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=10)
         servicer.close()
+        reconciler.close()
         engine.dispose()
 
 

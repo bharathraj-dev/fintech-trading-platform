@@ -36,6 +36,9 @@ class UserResponse(BaseModel):
     username: str
     email: EmailStr
     status: str
+    # Traders are the default; only operators see the review console, and the
+    # endpoints behind it re-check the role on the row rather than trusting this.
+    role: str = "trader"
     created_at: datetime
 
 

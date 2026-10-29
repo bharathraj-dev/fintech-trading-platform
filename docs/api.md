@@ -1,0 +1,460 @@
+# Northstar Trading Platform — API Reference
+
+All client traffic enters through the edge proxy at **`http://localhost:8080`** (Nginx → Kong for
+`/api/*`, direct for `/graphql` and `/ws/*`). Service ports are internal and not published.
+
+```
+http://localhost:8080/api/auth/...      -> auth-service
+http://localhost:8080/api/users/...     -> user-service
+http://localhost:8080/api/wallet/...    -> wallet-service
+http://localhost:8080/api/market/...    -> market-service
+http://localhost:8080/api/orders/...    -> order-service
+http://localhost:8080/api/ledger/...    -> ledger-service
+http://localhost:8080/graphql           -> dashboard-service
+ws://localhost:8080/ws/market           -> ticker-service
+```
+
+gRPC-only services (`matching-engine`, `risk-service`, `portfolio-service`) are never exposed at the
+edge. Contracts live in [`proto/`](../proto).
+
+---
+
+## Conventions
+
+### Authentication
+
+Every endpoint except health checks, `POST /api/auth/register`, `POST /api/auth/login` and
+`GET /api/market/*` requires a bearer token:
+
+```
+Authorization: Bearer <access_token>
+```
+
+Tokens are issued by `auth-service`, are bound to a database session row, and are revoked on logout.
+A token stops working immediately if the session is revoked/expired or the user is suspended.
+
+### Internal service authentication
+
+Endpoints marked **internal** require a shared service token instead of a user token:
+
+```
+X-Internal-Service-Token: <ORDER_SERVICE_TOKEN>
+```
+
+They are reachable only from inside the private network; Kong does not route them publicly.
+
+### Error format
+
+```json
+{ "detail": "Human readable message" }
+```
+
+Structured failures from wallet and KYC flows return a code:
+
+```json
+{ "detail": { "code": "INSUFFICIENT_FUNDS", "message": "Insufficient available USD for withdrawal" } }
+```
+
+| Status | Meaning |
+|---|---|
+| 400 | Malformed or contradictory request |
+| 401 | Missing, invalid, revoked, or expired token |
+| 403 | Authenticated but not allowed (wrong user, missing internal token, KYC required) |
+| 404 | Resource does not exist or is not visible to the caller |
+| 409 | Conflict — duplicate key, insufficient funds, invalid state transition |
+| 422 | Schema or business-value validation failure |
+| 503 | Dependency (database/market data) unavailable |
+
+### Idempotency
+
+Money-moving and order endpoints accept an `idempotency_key` (`X-Idempotency-Key` header on orders,
+body field elsewhere). Replaying the same key with the same payload returns the original response with
+`"replayed": true`. Replaying the same key with a different payload returns **409**
+`IDEMPOTENCY_CONFLICT`.
+
+### Decimal precision
+
+All monetary values are decimal strings, never floats. Money uses `NUMERIC(24,8)`; risk policy values
+use `NUMERIC(24,4)`.
+
+---
+
+## Auth Service — `/api/auth`
+
+### `POST /api/auth/register`
+
+```json
+{ "username": "trader_pro", "email": "trader@example.com", "password": "Str0ng-Passphrase" }
+```
+
+`201` → `{ "access_token": "...", "expires_at": "...", "user": { ... } }`
+`409` if the username or email is already taken.
+
+### `POST /api/auth/login`
+
+`{ "email": "...", "password": "..." }` → `200` with the same shape as register.
+Failed logins are recorded as `login_failure` audit events; response is always a generic 401.
+
+### `POST /api/auth/logout`
+
+Revokes the current session. `204` on success.
+
+---
+
+## User Service — `/api/users`
+
+### `GET /api/users/me`
+
+```json
+{
+  "id": "…", "username": "trader_pro", "email": "trader@example.com",
+  "display_name": null, "status": "active", "kyc_status": "unverified",
+  "role": "trader", "created_at": "2026-10-27T12:00:00Z"
+}
+```
+
+`role` ∈ `trader | admin`. It gates the operator console; the endpoints behind it re-read the
+role from the user row on every request, so demotion takes effect immediately.
+
+### `PATCH /api/users/me`
+
+Accepts `display_name` and/or `email`. `409` if the email is already used by another account.
+
+### `GET /api/users/me/kyc`
+
+```json
+{ "user_id": "…", "kyc_status": "pending", "submission": { "status": "pending", "document_last4": "4567", … } }
+```
+
+`kyc_status` is one of `unverified | pending | verified | rejected`. Document numbers are never
+returned in full — only the last four characters.
+
+### `POST /api/users/me/kyc`
+
+```json
+{
+  "legal_name": "Ada Lovelace",
+  "date_of_birth": "1990-12-10",
+  "country": "GB",
+  "document_type": "passport",
+  "document_number": "P1234567"
+}
+```
+
+`document_type` ∈ `passport | national_id | drivers_license`. Applicant must be at least 18.
+`201` → sets `kyc_status` to `pending`. `409` if already pending or verified.
+
+### `POST /api/users/{user_id}/kyc/review` — internal
+
+```json
+{ "status": "verified", "reviewer_note": "documents match" }
+```
+
+`status` ∈ `verified | rejected`. Updates the submission and the user's `kyc_status`.
+`409` `KYC_NO_PENDING_SUBMISSION` when there is nothing to review.
+
+### `GET /api/users/admin/audit-events?event_type=&actor_user_id=&limit=100&offset=0` — operator
+
+The unified compliance log: every service that moves money or changes an entitlement appends to
+`audit_events` in the same transaction as the change it describes.
+
+```json
+[ { "id": "…", "event_type": "wallet.withdrawal_approved", "actor_user_id": "…",
+    "resource_type": "wallet_funding_transaction", "resource_id": "…",
+    "correlation_id": null, "result": "success",
+    "metadata": { "subject_user_id": "…", "asset": "USD", "amount": "120.00000000" },
+    "created_at": "…" } ]
+```
+
+`event_type` filters by prefix, so `wallet.` follows the whole money path and `order.` follows the
+order lifecycle. `result` ∈ `success | failure | denied`. A non-operator token gets `403`
+`ADMIN_REQUIRED`. Full event catalogue: see `docs/architecture.md`.
+
+---
+
+## Wallet Service — `/api/wallet`
+
+### `GET /api/wallet/balances?assets=USD,BTC`
+
+```json
+{ "balances": [ { "account_id": "…", "asset": "USD", "available": "1000.00000000",
+                  "locked": "0.00000000", "total": "1000.00000000", "updated_at": "…" } ] }
+```
+
+### `POST /api/wallet/deposits`
+
+Simulated funding. The asset account is created on first deposit.
+
+```json
+{ "asset": "USD", "amount": "2500.00", "reference": "onboarding_credit",
+  "idempotency_key": "dep-2026-10-27-001", "correlation_id": "corr_123" }
+```
+
+`201` →
+
+```json
+{
+  "transaction_id": "…", "user_id": "…", "wallet_account_id": "…",
+  "asset": "USD", "direction": "deposit", "amount": "2500.00000000",
+  "status": "completed", "balance": { "available": "2500.00000000", "locked": "0.00000000", "…": "…" },
+  "ledger_transaction_id": "…", "replayed": false, "processed_at": "…"
+}
+```
+
+Every deposit writes a balanced double-entry pair: the user's asset account is debited and the
+`system:external:<ASSET>` account is credited.
+
+`422` `AMOUNT_LIMIT_EXCEEDED` above `MAXIMUM_DEPOSIT_AMOUNT` (default 1,000,000).
+
+### `POST /api/wallet/withdrawals`
+
+Same body as deposits. `409` `INSUFFICIENT_FUNDS` if available balance is too low; `404`
+`ACCOUNT_NOT_FOUND` if the asset account was never funded. Subject to the KYC gate (see below).
+
+The response carries `status`:
+
+| Status | Meaning |
+|---|---|
+| `completed` | Paid immediately (amount below `WITHDRAWAL_APPROVAL_THRESHOLD`) |
+| `pending` | Held for operator review; the amount sits in `locked`, and `system:external` is untouched |
+
+A held withdrawal posts a balanced pair between the user's own `:available` and `:locked` ledger
+legs, so no money leaves the platform until a reviewer decides.
+
+### `GET /api/wallet/admin/withdrawals?status=pending&limit=50&offset=0` — operator
+
+Withdrawals awaiting a decision, newest first, joined with the requesting user:
+
+```json
+{ "withdrawals": [ { "transaction_id": "…", "user_id": "…", "username": "trader_pro",
+  "email": "trader@example.com", "asset": "USD", "amount": "120.00000000",
+  "reference": "wire", "status": "pending", "created_at": "…" } ] }
+```
+
+### `POST /api/wallet/admin/withdrawals/{transaction_id}/approve` — operator
+### `POST /api/wallet/admin/withdrawals/{transaction_id}/reject` — operator
+
+Body: `{ "note": "wire verified" }` (optional, ≤255 chars, stored on the row).
+
+Approval consumes the hold and posts the money-out pair against `system:external:<ASSET>`;
+rejection reverses the hold, returning the amount to `available`. Both record `reviewed_by`,
+`reviewed_at` and the note, and write `wallet.withdrawal_approved` (`success`) or
+`wallet.withdrawal_rejected` (`denied`).
+
+`404` `WITHDRAWAL_NOT_FOUND`, `409` `WITHDRAWAL_NOT_PENDING` (already decided),
+`409` `BALANCE_INCONSISTENT` (locked no longer covers the amount). A non-operator token gets
+`403` `ADMIN_REQUIRED`.
+
+### `POST /api/wallet/admin/credits` — internal
+
+Same body as deposits plus `user_id`. Records direction `admin_credit` for operator-driven funding.
+
+### `GET /api/wallet/transactions?asset=USD&limit=50&offset=0`
+
+Newest-first funding history (deposits, withdrawals, admin credits).
+
+### Order reservation endpoints — internal
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/wallet/order-reservations` | Reserve quote (buy) or base (sell) funds for an order |
+| POST | `/api/wallet/order-reservations/{id}/executions` | Consume reservation for a fill |
+| POST | `/api/wallet/order-reservations/{id}/release` | Release remaining reservation on cancel |
+
+### `GET /api/wallet/internal/holdings` — internal
+
+Every non-zero balance across all wallets, for services that reconcile derived state:
+
+```json
+{ "holdings": [ { "user_id": "…", "asset": "BTC", "available": "0.40000000",
+                  "locked": "0.00000000", "total": "0.40000000" } ] }
+```
+
+This is the only wallet endpoint that spans accounts, which is why it needs the internal token. The
+portfolio's reconciliation pass compares it against its position quantities; see
+[architecture](architecture.md#what-a-fill-does).
+
+### Generic reservation endpoints (authenticated user)
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/wallet/reservations` | Lock funds with a human-readable reason |
+| POST | `/api/wallet/reservations/{id}/commit` | Convert a lock into a double-entry transfer |
+| POST | `/api/wallet/reservations/{id}/release` | Return locked funds to available |
+
+A reservation is owned by the user whose `user:<id>:<asset>:available` ledger leg opened it. `commit`
+and `release` verify that ownership **and** that every wallet account in the request belongs to the
+caller; a mismatch returns `403 RESERVATION_FORBIDDEN` or `404 ACCOUNT_NOT_FOUND`. The order flow does
+not use these endpoints — it uses the internal `order-reservations` ones above.
+
+---
+
+## Market Service — `/api/market`
+
+### `GET /api/market/instruments?venue=&status=`
+
+List tradeable instruments with the latest tick and 24h statistics.
+
+### `GET /api/market/snapshot/{instrument_id}`
+
+Best bid/ask, last price, volumes, and the current market state.
+
+### `GET /api/market/candles/{instrument_id}?interval=1m&limit=120`
+
+`interval` ∈ `1m | 5m | 1h`, `limit` ≤ 1000. Returns open/high/low/close/volume per bucket.
+
+---
+
+## Order Service — `/api/orders`
+
+### `POST /api/orders`
+
+```json
+{
+  "instrument_id": "…",
+  "side": "buy",
+  "type": "limit",
+  "time_in_force": "GTC",
+  "quantity": "0.50",
+  "limit_price": "65000.00",
+  "client_order_id": "cli-001",
+  "idempotency_key": "ord-idem-001"
+}
+```
+
+`type` ∈ `limit | market | stop_limit`; `stop_limit` also requires `stop_price`;
+`time_in_force` ∈ `GTC | IOC | FOK | DAY`.
+
+Flow: eligibility check (account + KYC) → instrument validation → client-order-id replay check →
+wallet reservation → order persistence → matching-engine submission.
+
+`201` → order with `state`, `executed_quantity`, `remaining_quantity`,
+`average_execution_price` and `fills[]`.
+
+Reusing `client_order_id` returns the original order instead of creating a second one.
+
+`409` → `{"detail": {"code": "SELF_TRADE_PREVENTED", "message": "…"}}`. The order would have
+matched the caller's own resting order on the opposite side, so the book refused it. No fills are
+recorded, the resting order is left untouched, and the wallet reservation is released before the
+response. The order is still persisted with `state = rejected`, so it appears in the order history
+and in the audit log as `order.rejected` with `result = denied`. Cancel the caller's own order on
+the other side and resubmit.
+
+An order the engine rejects outright, including `FOK` without enough liquidity, is returned as
+`201` with `state = rejected`; its reservation is released the same way.
+
+### `GET /api/orders?instrument_id=&state=&limit=50&offset=0`
+
+Caller's orders only, newest first.
+
+### `GET /api/orders/{order_id}`
+
+`404` if the order exists but belongs to another user.
+
+`state` is not frozen at the value the last request wrote: the matching engine can move an
+order to `expired` (DAY time in force), `rejected` (refused during a stop-limit tick pass) or
+`cancelled` on its own. order-service copies that state back and releases the leftover wallet
+reservation within `ORDER_RECONCILIATION_INTERVAL_SECONDS` (default 60s), so a poll may still see the
+order as live for up to one interval after the book closed it.
+
+### `POST /api/orders/{order_id}/cancel` (alias: `DELETE /api/orders/{order_id}`)
+
+Cancels in the matching engine, releases the wallet reservation, and marks the order `cancelled`.
+`400` when the order is already `filled`, `cancelled`, `rejected` or `expired`.
+
+---
+
+## Ledger Service — `/api/ledger`
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/accounts` | Create a ledger account (`account_code`, `asset`, `account_type`) |
+| GET | `/accounts?asset=&account_type=` | List ledger accounts |
+| POST | `/transactions` | Post a balanced multi-entry transaction |
+| GET | `/entries?transaction_id=&ledger_account_id=&limit=` | Inspect posted entries |
+| GET | `/audit` | Entry count and balance audit summary |
+
+`POST /transactions` is idempotent on `transaction_id`: re-posting the same id returns the original
+result. Every transaction must balance per asset (Σ debits = Σ credits).
+
+### Tenant scoping
+
+User tokens only ever see and write their own ledger namespace. Accounts created by the wallet are
+named `user:<users.id>:<asset>:<kind>`; anything else (`system:*`) is platform-owned.
+
+| Operation | User token | Internal service token |
+|---|---|---|
+| `POST /accounts` | `account_code` must start with `user:<your id>:` → else `403 ACCOUNT_NAMESPACE_FORBIDDEN` | any code |
+| `GET /accounts` | only your own accounts | all accounts |
+| `GET /entries` | only entries on your own accounts | all entries |
+| `POST /transactions` | every referenced account must be yours → else `403 LEDGER_ACCOUNT_FORBIDDEN` | any account |
+
+`GET /audit` is an aggregate health summary and returns the same figures to every authenticated caller.
+
+---
+
+## Dashboard Service — `POST /graphql`
+
+Single endpoint, `application/json`:
+
+```json
+{ "query": "{ dashboard { portfolioValue availableCash positionsCount realizedPnl } }", "variables": {} }
+```
+
+Queries: `dashboard`, `positions`, `marketOverview`, `recentExecutions(limit)`.
+Send the bearer token to scope results to the caller; without it, monetary fields are empty.
+
+---
+
+## Ticker Service — `ws://localhost:8080/ws/market`
+
+```json
+{ "action": "subscribe", "instrument_id": "…" }
+```
+
+Server pushes order-book depth and tick frames for subscribed instruments, sourced from Redis Streams.
+Unknown/inactive instruments close the socket with code `1008`.
+
+---
+
+## Health
+
+Every service exposes `GET /health` on its internal port. The edge exposes `GET :8080/health`.
+Health returns `200` when the database check passes, `503` otherwise.
+
+---
+
+## KYC gate
+
+`REQUIRE_KYC_FOR_TRADING` (default `false`) controls whether unverified users may trade:
+
+| Action | When gate is off | When gate is on |
+|---|---|---|
+| Deposit | allowed | allowed |
+| Withdrawal | allowed | requires `kyc_status = verified` |
+| Place order | allowed | requires `kyc_status = verified` |
+
+Suspended (`status != active`) accounts are always rejected with `403 ACCOUNT_INACTIVE`.
+
+---
+
+## Configuration reference
+
+| Variable | Service | Default | Meaning |
+|---|---|---|---|
+| `DATABASE_URL` | all | — | PostgreSQL DSN (`postgresql+psycopg://`) |
+| `ORDER_SERVICE_TOKEN` | order, wallet, user, ledger | dev token | Internal service-token secret (`X-Internal-Service-Token`) |
+| `MAXIMUM_DEPOSIT_AMOUNT` | wallet | `1000000` | Per-deposit cap |
+| `MAXIMUM_WITHDRAWAL_AMOUNT` | wallet | `1000000` | Per-withdrawal cap |
+| `WITHDRAWAL_APPROVAL_THRESHOLD` | wallet | `0` | Withdrawals at or above this amount wait for an operator (`0` reviews every withdrawal) |
+| `REQUIRE_KYC_FOR_TRADING` | order, wallet, user | `false` | Enforce verified KYC before trading |
+| `JWT_PRIVATE_KEY_FILE` / `JWT_PUBLIC_KEY_FILE` | services | — | RS256 key pair mounted from `auth-key-init` |
+| `JWT_ACCESS_TOKEN_TTL_SECONDS` | auth | `900` | Access-token lifetime |
+| `WALLET_SERVICE_URL` | order | `http://wallet-service:8000` | Wallet base URL |
+| `MATCHING_GRPC_TARGET` | order | `matching-engine:50053` | Matching engine |
+| `RISK_GRPC_TARGET` | order | `risk-service:50051` | Risk service |
+| `PORTFOLIO_GRPC_TARGET` | order | `portfolio-service:50054` | Portfolio service |
+| `RECONCILIATION_INTERVAL_SECONDS` | portfolio | `300` | How often the position reconciliation pass runs |
+| `RECONCILIATION_ENABLED` | portfolio | `true` | Set to `false` to run position reconciliation only on demand |
+| `ORDER_RECONCILIATION_INTERVAL_SECONDS` | order | `60` | How often engine-side order states and their leftover reservations are reconciled |
+| `ORDER_RECONCILIATION_ENABLED` | order | `true` | Set to `false` to reconcile order states only on demand |

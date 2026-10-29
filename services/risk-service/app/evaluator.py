@@ -24,6 +24,7 @@ class InstrumentRules:
     maximum_order_quantity: Decimal
     quantity_increment: Decimal
     price_increment: Decimal
+    allow_short: bool = True
 
 
 @dataclass(frozen=True)
@@ -158,7 +159,16 @@ def evaluate_order(
         return _rejected("RISK_FAILURE_CODE_ORDER_VALUE_LIMIT", "Order value exceeds the configured limit", projected_exposure, projected_leverage, projected_drawdown)
 
     signed_quantity = order.quantity if order.side == "buy" else -order.quantity
-    projected_position_value = _round_up(abs(order.current_position_quantity + signed_quantity) * order.mark_price)
+    projected_position_quantity = order.current_position_quantity + signed_quantity
+    if not instrument.allow_short and projected_position_quantity < ZERO:
+        return _rejected(
+            "RISK_FAILURE_CODE_POSITION_LIMIT",
+            "Instrument is spot-only and does not permit short positions",
+            projected_exposure,
+            projected_leverage,
+            projected_drawdown,
+        )
+    projected_position_value = _round_up(abs(projected_position_quantity) * order.mark_price)
     if policy.maximum_position_value <= ZERO or projected_position_value > policy.maximum_position_value:
         return _rejected("RISK_FAILURE_CODE_POSITION_LIMIT", "Projected position exceeds the configured limit", projected_exposure, projected_leverage, projected_drawdown)
     if projected_exposure > order.account_equity * policy.maximum_leverage:

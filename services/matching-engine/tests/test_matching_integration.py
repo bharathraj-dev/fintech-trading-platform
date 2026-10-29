@@ -18,9 +18,13 @@ from database.models import (
     MatchingOrder,
     MatchingSequence,
     Order,
+    PortfolioAppliedExecution,
+    PortfolioRiskState,
+    Position,
     User,
 )
 from database.session import create_database_engine
+pytest.importorskip("generated.matching_pb2", reason="run `make gen-proto` first")
 from generated import matching_pb2, matching_pb2_grpc
 
 
@@ -32,21 +36,33 @@ def test_matching_partial_fill_replay_cancel_and_fok():
     service_metadata = (("x-internal-service-token", os.environ["ORDER_SERVICE_TOKEN"]),)
     engine = create_database_engine(DatabaseSettings())
     user_id = uuid4()
+    taker_user_id = uuid4()
     instrument_id = uuid4()
     maker_order_id = uuid4()
     second_maker_order_id = uuid4()
     taker_order_id = uuid4()
     fok_order_id = uuid4()
     day_order_id = uuid4()
+    self_trade_order_id = uuid4()
     suffix = uuid4().hex[:10].upper()
 
     try:
         with Session(engine) as session, session.begin():
+            # Maker and taker are different accounts: a book cannot cross an order
+            # against another order from the same account any more.
             session.add(
                 User(
                     id=user_id,
                     username=f"match_{suffix.lower()}",
                     email=f"match-{suffix.lower()}@example.com",
+                    status="active",
+                )
+            )
+            session.add(
+                User(
+                    id=taker_user_id,
+                    username=f"match2_{suffix.lower()}",
+                    email=f"match2-{suffix.lower()}@example.com",
                     status="active",
                 )
             )
@@ -65,17 +81,17 @@ def test_matching_partial_fill_replay_cancel_and_fok():
                     status="active",
                 )
             )
-            for order_id, client_id, side, quantity in (
-                (maker_order_id, f"maker-{suffix}", "sell", Decimal("1.00000000")),
-                (second_maker_order_id, f"maker2-{suffix}", "sell", Decimal("2.00000000")),
-                (taker_order_id, f"taker-{suffix}", "buy", Decimal("2.00000000")),
-                (fok_order_id, f"fok-{suffix}", "buy", Decimal("10.00000000")),
-                (day_order_id, f"day-{suffix}", "buy", Decimal("1.00000000")),
+            for order_id, client_id, side, quantity, owner in (
+                (maker_order_id, f"maker-{suffix}", "sell", Decimal("1.00000000"), user_id),
+                (second_maker_order_id, f"maker2-{suffix}", "sell", Decimal("2.00000000"), user_id),
+                (taker_order_id, f"taker-{suffix}", "buy", Decimal("2.00000000"), taker_user_id),
+                (fok_order_id, f"fok-{suffix}", "buy", Decimal("10.00000000"), taker_user_id),
+                (day_order_id, f"day-{suffix}", "buy", Decimal("1.00000000"), taker_user_id),
             ):
                 session.add(
                     Order(
                         id=order_id,
-                        user_id=user_id,
+                        user_id=owner,
                         instrument_id=instrument_id,
                         client_order_id=client_id,
                         side=side,
@@ -112,10 +128,43 @@ def test_matching_partial_fill_replay_cancel_and_fok():
         second_maker_response = stub.SubmitOrder(second_maker, metadata=service_metadata, timeout=10)
         assert second_maker_response.status.state == matching_pb2.ORDER_STATE_ACCEPTED
 
+        # The maker buys at its own ask: the book must refuse the whole order rather
+        # than fill it against the same account, and must leave the resting orders alone.
+        self_trade = matching_pb2.OrderRequest(
+            order_id=str(self_trade_order_id),
+            client_order_id=f"self-{suffix}",
+            account_id=str(user_id),
+            instrument_id=str(instrument_id),
+            side=matching_pb2.ORDER_SIDE_BUY,
+            type=matching_pb2.ORDER_TYPE_LIMIT,
+            time_in_force=matching_pb2.TIME_IN_FORCE_GTC,
+            idempotency_key=f"self-key-{suffix}",
+        )
+        self_trade.quantity.value = "1.00000000"
+        self_trade.quantity.scale = 8
+        self_trade.limit_price.value = "100.00000000"
+        self_trade.limit_price.scale = 8
+        blocked = stub.SubmitOrder(self_trade, metadata=service_metadata, timeout=10)
+        assert blocked.status.state == matching_pb2.ORDER_STATE_REJECTED
+        assert blocked.status.rejection_code == "SELF_TRADE_PREVENTED"
+        assert len(blocked.status.fills) == 0
+        with Session(engine) as session:
+            assert session.scalar(select(func.count()).select_from(Execution).where(Execution.order_id == self_trade_order_id)) == 0
+            assert session.get(MatchingOrder, maker_order_id).state == "accepted"
+            assert session.get(MatchingOrder, maker_order_id).remaining_quantity == Decimal("1.00000000")
+        assert (
+            stub.GetOrder(
+                matching_pb2.GetOrderRequest(order_id=str(second_maker_order_id), account_id=str(user_id)),
+                metadata=service_metadata,
+                timeout=5,
+            ).state
+            == matching_pb2.ORDER_STATE_ACCEPTED
+        )
+
         taker = matching_pb2.OrderRequest(
             order_id=str(taker_order_id),
             client_order_id=f"taker-{suffix}",
-            account_id=str(user_id),
+            account_id=str(taker_user_id),
             instrument_id=str(instrument_id),
             side=matching_pb2.ORDER_SIDE_BUY,
             type=matching_pb2.ORDER_TYPE_LIMIT,
@@ -159,7 +208,7 @@ def test_matching_partial_fill_replay_cancel_and_fok():
         fok = matching_pb2.OrderRequest(
             order_id=str(fok_order_id),
             client_order_id=f"fok-{suffix}",
-            account_id=str(user_id),
+            account_id=str(taker_user_id),
             instrument_id=str(instrument_id),
             side=matching_pb2.ORDER_SIDE_BUY,
             type=matching_pb2.ORDER_TYPE_LIMIT,
@@ -184,7 +233,7 @@ def test_matching_partial_fill_replay_cancel_and_fok():
         day_order = matching_pb2.OrderRequest(
             order_id=str(day_order_id),
             client_order_id=f"day-{suffix}",
-            account_id=str(user_id),
+            account_id=str(taker_user_id),
             instrument_id=str(instrument_id),
             side=matching_pb2.ORDER_SIDE_BUY,
             type=matching_pb2.ORDER_TYPE_LIMIT,
@@ -202,7 +251,7 @@ def test_matching_partial_fill_replay_cancel_and_fok():
             persisted_day.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
         for _ in range(30):
             expired = stub.GetOrder(
-                matching_pb2.GetOrderRequest(order_id=str(day_order_id), account_id=str(user_id)),
+                matching_pb2.GetOrderRequest(order_id=str(day_order_id), account_id=str(taker_user_id)),
                 metadata=service_metadata,
                 timeout=3,
             )
@@ -212,14 +261,20 @@ def test_matching_partial_fill_replay_cancel_and_fok():
         assert expired.state == matching_pb2.ORDER_STATE_EXPIRED
     finally:
         with engine.begin() as connection:
-            order_ids = [maker_order_id, second_maker_order_id, taker_order_id, fok_order_id, day_order_id]
+            order_ids = [maker_order_id, second_maker_order_id, taker_order_id, fok_order_id, day_order_id, self_trade_order_id]
             connection.execute(delete(Execution).where(Execution.order_id.in_(order_ids)))
             connection.execute(delete(MatchingExecutionEvent).where(MatchingExecutionEvent.order_id.in_(order_ids)))
             connection.execute(delete(MatchingSequence).where(MatchingSequence.instrument_id == instrument_id))
             connection.execute(delete(MatchingCancelRequest).where(MatchingCancelRequest.order_id.in_(order_ids)))
             connection.execute(delete(MatchingOrder).where(MatchingOrder.order_id.in_(order_ids)))
             connection.execute(delete(Order).where(Order.id.in_(order_ids)))
+            # Portfolio applies the fills this test produced, and `positions` is the one
+            # table that references instruments without ON DELETE CASCADE.
+            connection.execute(delete(Position).where(Position.instrument_id == instrument_id))
             connection.execute(delete(Instrument).where(Instrument.id == instrument_id))
-            connection.execute(delete(User).where(User.id == user_id))
+            accounts = [user_id, taker_user_id]
+            connection.execute(delete(PortfolioAppliedExecution).where(PortfolioAppliedExecution.account_id.in_(accounts)))
+            connection.execute(delete(PortfolioRiskState).where(PortfolioRiskState.account_id.in_(accounts)))
+            connection.execute(delete(User).where(User.id.in_(accounts)))
         engine.dispose()
         channel.close()

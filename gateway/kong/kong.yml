@@ -58,6 +58,62 @@ services:
           - http
           - https
 
+  - name: order-service
+    url: http://order-service:8000
+    connect_timeout: 5000
+    write_timeout: 15000
+    read_timeout: 15000
+    routes:
+      - name: order-api
+        paths:
+          - /api/orders
+        strip_path: false
+        protocols:
+          - http
+          - https
+
+  - name: ledger-service
+    url: http://ledger-service:8000
+    connect_timeout: 5000
+    write_timeout: 15000
+    read_timeout: 15000
+    routes:
+      - name: ledger-api
+        paths:
+          - /api/ledger
+        strip_path: false
+        protocols:
+          - http
+          - https
+
+  - name: dashboard-service
+    url: http://dashboard-service:8000
+    connect_timeout: 5000
+    write_timeout: 15000
+    read_timeout: 15000
+    routes:
+      - name: dashboard-api
+        paths:
+          - /graphql
+        strip_path: false
+        protocols:
+          - http
+          - https
+
+  - name: agent-service
+    url: http://agent-service:8000
+    connect_timeout: 5000
+    write_timeout: 20000
+    read_timeout: 30000
+    routes:
+      - name: agent-api
+        paths:
+          - /api/agent
+        strip_path: false
+        protocols:
+          - http
+          - https
+
 plugins:
   - name: correlation-id
     config:

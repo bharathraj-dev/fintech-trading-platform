@@ -44,7 +44,7 @@ class MarketCandleResponse(BaseModel):
 
     instrument_id: UUID
     symbol: str
-    interval: Literal["1m", "5m", "1h"]
+    interval: Literal["1m", "5m", "1h", "1d"]
     open_time: datetime
     close_time: datetime
     open: Decimal

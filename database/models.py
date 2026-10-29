@@ -1,9 +1,9 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PostgreSQLUUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -22,9 +22,19 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True)
     display_name: Mapped[str | None] = mapped_column(String(120))
     status: Mapped[str] = mapped_column(String(24), nullable=False, server_default="active")
+    role: Mapped[str] = mapped_column(String(24), nullable=False, server_default="trader")
+    kyc_status: Mapped[str] = mapped_column(String(24), nullable=False, server_default="unverified")
+    kyc_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    __table_args__ = (CheckConstraint("status IN ('active', 'suspended', 'closed')", name="ck_users_status"),)
+    __table_args__ = (
+        CheckConstraint("status IN ('active', 'suspended', 'closed')", name="ck_users_status"),
+        CheckConstraint("role IN ('trader', 'admin')", name="ck_users_role"),
+        CheckConstraint(
+            "kyc_status IN ('unverified', 'pending', 'verified', 'rejected')",
+            name="ck_users_kyc_status",
+        ),
+    )
 
 
 class UserCredential(Base):
@@ -48,6 +58,25 @@ class AuthSession(Base):
     __table_args__ = (Index("ix_auth_sessions_user_id", "user_id"), CheckConstraint("expires_at > issued_at", name="ck_auth_sessions_expiry"))
 
 
+class UserKycSubmission(Base):
+    __tablename__ = "user_kyc_submissions"
+    id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    legal_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    date_of_birth: Mapped[date] = mapped_column(Date, nullable=False)
+    country: Mapped[str] = mapped_column(String(2), nullable=False)
+    document_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    document_number: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, server_default="pending")
+    reviewer_note: Mapped[str | None] = mapped_column(Text)
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        Index("ix_user_kyc_submissions_user", "user_id", "submitted_at"),
+        CheckConstraint("status IN ('pending', 'verified', 'rejected')", name="ck_user_kyc_submissions_status"),
+    )
+
+
 class Instrument(Base):
     __tablename__ = "instruments"
     id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), primary_key=True)
@@ -60,6 +89,7 @@ class Instrument(Base):
     minimum_order_quantity: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
     maximum_order_quantity: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False, server_default="active")
+    allow_short: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     __table_args__ = (
@@ -121,7 +151,7 @@ class MarketCandle(Base):
     __table_args__ = (
         UniqueConstraint("instrument_id", "interval", "open_time", name="uq_market_candles_instrument_interval_open"),
         Index("ix_market_candles_lookup", "instrument_id", "interval", "open_time"),
-        CheckConstraint("interval IN ('1m', '5m', '1h')", name="ck_market_candles_interval"),
+        CheckConstraint("interval IN ('1m', '5m', '1h', '1d')", name="ck_market_candles_interval"),
         CheckConstraint("close_time > open_time", name="ck_market_candles_window"),
         CheckConstraint("high_price >= open_price AND high_price >= close_price", name="ck_market_candles_high"),
         CheckConstraint("low_price <= open_price AND low_price <= close_price", name="ck_market_candles_low"),
@@ -194,6 +224,39 @@ class WalletReservationConsumption(Base):
     __table_args__ = (
         CheckConstraint("executed_quantity > 0", name="ck_wallet_consumptions_quantity"),
         CheckConstraint("consumed_reserved_amount > 0 AND settled_quote_amount >= 0", name="ck_wallet_consumptions_amounts"),
+    )
+
+
+class WalletFundingTransaction(Base):
+    __tablename__ = "wallet_funding_transactions"
+    id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
+    wallet_account_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), ForeignKey("wallet_accounts.id"), nullable=False)
+    asset: Mapped[str] = mapped_column(String(16), nullable=False)
+    direction: Mapped[str] = mapped_column(String(16), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
+    reference: Mapped[str | None] = mapped_column(String(128))
+    status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="completed")
+    idempotency_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    ledger_transaction_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    correlation_id: Mapped[str | None] = mapped_column(String(128))
+    reviewed_by: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True), ForeignKey("users.id"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reviewer_note: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    __table_args__ = (
+        UniqueConstraint("user_id", "idempotency_key", name="uq_wallet_funding_user_idempotency"),
+        CheckConstraint(
+            "direction IN ('deposit', 'withdrawal', 'admin_credit')",
+            name="ck_wallet_funding_direction",
+        ),
+        CheckConstraint("amount > 0", name="ck_wallet_funding_amount"),
+        CheckConstraint(
+            "status IN ('pending', 'completed', 'rejected', 'failed')",
+            name="ck_wallet_funding_status",
+        ),
+        Index("ix_wallet_funding_user_time", "user_id", "created_at"),
+        Index("ix_wallet_funding_status_time", "status", "created_at"),
     )
 
 
@@ -350,6 +413,37 @@ class PortfolioAppliedExecution(Base):
     quantity: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
     price: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
     applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SettlementRecord(Base):
+    """One row per fill execution awaiting money and position settlement.
+
+    The matching engine writes fills as events, but nothing moves funds or
+    inventory on the strength of an event alone. This table is the work queue
+    between the two: a row is inserted per `fill` event, and the settlement
+    worker clears it once the wallet reservation is consumed and the execution
+    is applied to the portfolio. Both downstream steps are idempotent on the
+    execution id, so a retry is always safe.
+    """
+
+    __tablename__ = "settlement_records"
+    execution_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), ForeignKey("executions.id", ondelete="CASCADE"), primary_key=True)
+    order_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), ForeignKey("orders.id", ondelete="CASCADE"), nullable=False)
+    event_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), ForeignKey("matching_execution_events.id", ondelete="CASCADE"), nullable=False, unique=True)
+    reservation_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    executed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False, server_default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    last_error: Mapped[str | None] = mapped_column(Text)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    __table_args__ = (
+        CheckConstraint("state IN ('pending', 'settled', 'failed')", name="ck_settlement_records_state"),
+        CheckConstraint("attempts >= 0", name="ck_settlement_records_attempts"),
+        Index("ix_settlement_records_queue", "state", "next_attempt_at", "executed_at"),
+    )
 
 
 class PortfolioRiskState(Base):

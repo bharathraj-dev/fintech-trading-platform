@@ -43,11 +43,14 @@ def test_metadata_contains_phase_3a_tables() -> None:
         "matching_cancel_requests",
         "positions",
         "portfolio_applied_executions",
+        "settlement_records",
         "portfolio_risk_states",
         "risk_decisions",
         "risk_policies",
         "idempotency_keys",
         "audit_events",
+        "user_kyc_submissions",
+        "wallet_funding_transactions",
     }
     assert set(Base.metadata.tables) == expected
     assert MONEY.precision == 24

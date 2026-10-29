@@ -494,6 +494,7 @@ class RiskServiceServicer(risk_pb2_grpc.RiskServiceServicer):
                     maximum_order_quantity=instrument.maximum_order_quantity,
                     quantity_increment=instrument.quantity_increment,
                     price_increment=instrument.price_increment,
+                    allow_short=bool(getattr(instrument, "allow_short", False)),
                 )
                 result = evaluate_order(order_input, rules, policy, now, self.market_data_max_age)
                 policy_version = policy.policy_version if policy else "unavailable"

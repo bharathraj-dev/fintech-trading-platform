@@ -17,9 +17,11 @@ from database.models import (
     IdempotencyKey,
     RiskDecision,
     RiskPolicy,
+    User,
     WalletAccount,
 )
 from database.session import create_database_engine
+pytest.importorskip("generated.risk_pb2", reason="run `make gen-proto` first")
 from generated import market_pb2, matching_pb2, risk_pb2, risk_pb2_grpc
 
 
@@ -176,6 +178,10 @@ def test_grpc_risk_check_uses_auth_wallet_policy_and_idempotency():
             )
             assert decision is not None
     finally:
+        # Runs against the shared dev database, so every row this test created has to go.
+        # The `User` is created through the auth API and is not cascade-owned by anything
+        # here; leaving it behind is what used to accumulate `risk_*` accounts and `RT*`
+        # instruments that then showed up as empty rows on the live market board.
         with engine.begin() as connection:
             connection.execute(delete(RiskDecision).where(RiskDecision.user_id == user_id))
             connection.execute(delete(IdempotencyKey).where(IdempotencyKey.user_id == user_id))
@@ -183,5 +189,6 @@ def test_grpc_risk_check_uses_auth_wallet_policy_and_idempotency():
             connection.execute(delete(AuthSession).where(AuthSession.user_id == user_id))
             connection.execute(delete(WalletAccount).where(WalletAccount.user_id == user_id))
             connection.execute(delete(Instrument).where(Instrument.id == instrument_id))
+            connection.execute(delete(User).where(User.id == user_id))
         engine.dispose()
         channel.close()

@@ -13,12 +13,15 @@ from .config import TickerSettings
 logger = logging.getLogger(__name__)
 
 
-def parse_subscription(payload: object, maximum_instruments: int) -> tuple[list[str], int, int]:
+def parse_subscription(payload: object, maximum_instruments: int) -> tuple[list[str], int, int | None]:
     if not isinstance(payload, dict):
         raise ValueError("Subscription must be a JSON object")
     instrument_ids = payload.get("instrument_ids")
     depth = payload.get("depth", 1)
-    from_sequence = payload.get("from_sequence", 0)
+    # `None` means "no sequence requested": follow the live tail. A fresh subscriber
+    # cannot know a sequence number, so defaulting this to 0 made every new connection
+    # replay from the start of the stream and get rejected once the stream had advanced.
+    from_sequence = payload.get("from_sequence")
     if not isinstance(instrument_ids, list) or not instrument_ids:
         raise ValueError("instrument_ids must be a non-empty list")
     if not all(isinstance(value, str) for value in instrument_ids):
@@ -33,8 +36,9 @@ def parse_subscription(payload: object, maximum_instruments: int) -> tuple[list[
         raise ValueError("instrument_ids must be UUID strings")
     if not isinstance(depth, int) or isinstance(depth, bool) or depth not in (0, 1):
         raise ValueError("The deterministic simulator supports depth 1 only")
-    if not isinstance(from_sequence, int) or isinstance(from_sequence, bool) or not 0 <= from_sequence < 2**64:
-        raise ValueError("from_sequence must be an unsigned 64-bit integer")
+    if from_sequence is not None:
+        if not isinstance(from_sequence, int) or isinstance(from_sequence, bool) or not 0 <= from_sequence < 2**64:
+            raise ValueError("from_sequence must be an unsigned 64-bit integer")
     return normalized_ids, max(depth, 1), from_sequence
 
 
@@ -86,6 +90,15 @@ def create_app(settings: TickerSettings | None = None, redis_client: Redis | Non
             streams = {}
             for instrument_id in instrument_ids:
                 stream_key = f"market:ticks:{instrument_id}"
+                if from_sequence is None:
+                    # Follow the live tail. `$` asks Redis for entries added after the
+                    # subscription, which is what a browser opening the market view
+                    # actually wants; replaying history is a separate, explicit request.
+                    if not await redis.exists(stream_key):
+                        await websocket.close(code=1008, reason="Unknown or inactive instrument")
+                        return
+                    streams[stream_key] = "$"
+                    continue
                 first_entry = await redis.xrange(stream_key, count=1)
                 if not first_entry:
                     await websocket.close(code=1008, reason="Unknown or inactive instrument")
@@ -142,3 +155,8 @@ def create_app(settings: TickerSettings | None = None, redis_client: Redis | Non
 
 
 app = create_app()
+
+# --- Prometheus metrics -------------------------------------------------------
+from common.metrics import install_metrics  # noqa: E402
+
+install_metrics(app, "ticker-service")

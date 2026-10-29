@@ -19,6 +19,7 @@ from database.models import (
     WalletAccount,
 )
 from database.session import create_database_engine
+pytest.importorskip("generated.portfolio_pb2", reason="run `make gen-proto` first")
 from generated import market_pb2, matching_pb2, portfolio_pb2, portfolio_pb2_grpc
 
 

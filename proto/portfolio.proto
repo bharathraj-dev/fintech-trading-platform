@@ -85,6 +85,13 @@ message ApplyExecutionRequest {
 	string quote_asset = 7;
 	string idempotency_key = 8;
 	string correlation_id = 9;
+	// Level of the instrument's base asset held by the account, measured after the
+	// wallet applied this execution. A caller sets this only once the wallet has
+	// already moved the assets, which makes a level the portfolio never recorded
+	// - for example a base asset deposited straight into the wallet - a missing
+	// book entry rather than an unbacked short. Absent means the caller cannot
+	// vouch for the level and the portfolio must rely on its own position state.
+	DecimalValue inventory_after = 10;
 }
 
 message ApplyExecutionResponse {

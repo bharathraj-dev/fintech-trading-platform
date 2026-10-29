@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class BalanceResponse(BaseModel):
@@ -20,6 +20,18 @@ class BalanceResponse(BaseModel):
         if v < 0:
             raise ValueError("Balance values must be non-negative")
         return v
+
+
+class InternalHoldingResponse(BaseModel):
+    user_id: UUID
+    asset: str
+    available: Decimal
+    locked: Decimal
+    total: Decimal
+
+
+class InternalHoldingsResponse(BaseModel):
+    holdings: list[InternalHoldingResponse]
 
 
 class ReserveBalanceRequest(BaseModel):
@@ -166,3 +178,97 @@ class ReleaseOrderReservationResponse(BaseModel):
     balance: BalanceResponse
     replayed: bool = False
     correlation_id: str | None = None
+
+
+class FundingRequest(BaseModel):
+    asset: str = Field(min_length=1, max_length=16)
+    amount: Decimal = Field(gt=0)
+    reference: str | None = Field(default=None, max_length=128)
+    idempotency_key: str = Field(min_length=1, max_length=255)
+    correlation_id: str | None = None
+
+    @field_validator("amount")
+    @classmethod
+    def validate_finite_amount(cls, value: Decimal) -> Decimal:
+        if not value.is_finite():
+            raise ValueError("Amount must be a finite decimal")
+        return value
+
+
+class DepositRequest(FundingRequest):
+    pass
+
+
+class WithdrawalRequest(FundingRequest):
+    pass
+
+
+class AdminCreditRequest(FundingRequest):
+    user_id: UUID
+
+
+class FundingOperationResponse(BaseModel):
+    transaction_id: UUID
+    user_id: UUID
+    wallet_account_id: UUID
+    asset: str
+    direction: str
+    amount: Decimal
+    reference: str | None = None
+    status: str
+    balance: BalanceResponse
+    ledger_transaction_id: UUID
+    correlation_id: str | None = None
+    replayed: bool = False
+    processed_at: datetime
+
+
+class FundingTransactionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    user_id: UUID
+    wallet_account_id: UUID
+    asset: str
+    direction: str
+    amount: Decimal
+    reference: str | None = None
+    status: str
+    ledger_transaction_id: UUID
+    correlation_id: str | None = None
+    created_at: datetime
+
+
+class FundingHistoryResponse(BaseModel):
+    transactions: list[FundingTransactionResponse]
+    correlation_id: str | None = None
+
+
+class WithdrawalDecisionRequest(BaseModel):
+    note: str | None = Field(default=None, max_length=255)
+
+    @field_validator("note")
+    @classmethod
+    def normalize_note(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip() or None
+
+
+class WithdrawalReviewItem(BaseModel):
+    transaction_id: UUID
+    user_id: UUID
+    username: str
+    email: str
+    asset: str
+    amount: Decimal
+    reference: str | None = None
+    status: str
+    correlation_id: str | None = None
+    created_at: datetime
+    reviewed_at: datetime | None = None
+    reviewer_note: str | None = None
+
+
+class WithdrawalReviewResponse(BaseModel):
+    withdrawals: list[WithdrawalReviewItem]

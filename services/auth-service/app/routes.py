@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from common.crypto import TokenManager
 from database.models import AuditEvent, AuthSession, User, UserCredential
 
-from .schemas import LoginRequest, RegistrationRequest, TokenResponse, UserResponse
+from .schemas import LoginRequest, RegistrationRequest, TokenResponse
 from .security import hash_password, verify_password
 
 router = APIRouter(prefix="/api/auth", tags=["authentication"])

@@ -6,6 +6,7 @@ WORKDIR /app
 COPY services/ticker-service/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir --disable-pip-version-check -r /app/requirements.txt
 
+COPY services/common /app/common
 COPY services/ticker-service/app /app/app
 COPY services/ticker-service/tests /app/tests
 

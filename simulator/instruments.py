@@ -28,12 +28,16 @@ class SimulatedInstrument:
 			raise ValueError("Maximum quantity cannot be below minimum quantity")
 
 
+# `initial_price` is where the live simulated quote sequence starts, and it is chosen to
+# match the last close of the real 15-year archive loaded by `simulator.history_seed`.
+# If the two disagreed, the Markets page would trade at one price while the History
+# page ended at another, which reads as a bug rather than a simulation.
 SIMULATED_INSTRUMENTS = (
 	SimulatedInstrument(
 		symbol="BTC-USD",
 		base_asset="BTC",
 		quote_asset="USD",
-		initial_price=Decimal("65000.00000000"),
+		initial_price=Decimal("80808.90000000"),
 		price_increment=Decimal("0.01000000"),
 		quantity_increment=Decimal("0.00010000"),
 		minimum_order_quantity=Decimal("0.00010000"),
@@ -43,7 +47,7 @@ SIMULATED_INSTRUMENTS = (
 		symbol="ETH-USD",
 		base_asset="ETH",
 		quote_asset="USD",
-		initial_price=Decimal("3200.00000000"),
+		initial_price=Decimal("2348.54000000"),
 		price_increment=Decimal("0.01000000"),
 		quantity_increment=Decimal("0.00100000"),
 		minimum_order_quantity=Decimal("0.00100000"),
@@ -53,7 +57,7 @@ SIMULATED_INSTRUMENTS = (
 		symbol="AAPL-USD",
 		base_asset="AAPL",
 		quote_asset="USD",
-		initial_price=Decimal("220.00000000"),
+		initial_price=Decimal("347.10000000"),
 		price_increment=Decimal("0.01000000"),
 		quantity_increment=Decimal("0.01000000"),
 		minimum_order_quantity=Decimal("0.01000000"),

@@ -1,0 +1,25 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    cluster: northstar-local
+
+rule_files:
+  - /etc/prometheus/rules.yml
+
+# Every FastAPI service exposes its own /metrics on the shared edge network.
+# The gRPC-only services (risk, matching-engine, portfolio) serve no HTTP
+# surface, so they are health-checked by Compose rather than scraped.
+scrape_configs:
+  - job_name: northstar-rest-services
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - auth-service:8000
+          - user-service:8000
+          - wallet-service:8000
+          - order-service:8000
+          - ledger-service:8000
+          - market-service:8000
+          - dashboard-service:8000
+          - ticker-service:8000

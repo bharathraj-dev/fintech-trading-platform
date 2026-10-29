@@ -1,0 +1,40 @@
+groups:
+  - name: northstar-availability
+    interval: 30s
+    rules:
+      # A service that stops being scraped is either crashed or partitioned.
+      - alert: ServiceDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} is not responding to scrapes"
+          description: "The /metrics endpoint has been unreachable for over a minute."
+
+      # More than 5% of 5xx responses on a route over five minutes.
+      - alert: HighErrorRate
+        expr: |
+          sum by (service, path) (rate(http_requests_total{status="5xx"}[5m]))
+            /
+          sum by (service, path) (rate(http_requests_total[5m]))
+            > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} {{ $labels.path }} is erroring above 5%"
+          description: "Sustained server-error rate on {{ $labels.path }}."
+
+      # Wall-clock p95 above half a second on a money-path route.
+      - alert: SlowRequests
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, service, path) (rate(http_request_duration_seconds_bucket[5m]))
+          ) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} {{ $labels.path }} p95 above 500ms"

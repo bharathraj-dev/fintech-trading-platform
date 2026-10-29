@@ -25,6 +25,7 @@ class ServiceSettings(BaseSettings):
     jwt_access_token_ttl_seconds: int = Field(default=900, ge=60, le=3600)
     auth_allow_ephemeral_keys: bool = False
     order_service_token: SecretStr | None = None
+    require_kyc_for_trading: bool = False
 
     @field_validator("database_url")
     @classmethod

@@ -8,7 +8,7 @@ from common.crypto import TokenVerifier
 from common.logging import configure_logging
 from database.config import DatabaseSettings
 from database.session import create_database_engine
-from generated import market_pb2_grpc, portfolio_pb2_grpc, risk_pb2_grpc
+from generated import risk_pb2_grpc
 
 from .config import RiskServiceSettings
 from .risk_service import RiskServiceServicer
@@ -20,16 +20,10 @@ def serve() -> None:
     engine = create_database_engine(DatabaseSettings())
     session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     token_manager = TokenVerifier(settings)
-    portfolio_channel = grpc.insecure_channel(settings.portfolio_grpc_target)
-    market_channel = grpc.insecure_channel(settings.market_grpc_target)
     servicer = RiskServiceServicer(
         session_factory=session_factory,
         token_manager=token_manager,
-        order_service_token=settings.order_service_token.get_secret_value(),
         wallet_service_url=settings.wallet_service_url,
-        market_service_url=settings.market_service_url,
-        portfolio_stub=portfolio_pb2_grpc.PortfolioServiceStub(portfolio_channel),
-        market_stub=market_pb2_grpc.MarketDataServiceStub(market_channel),
         market_data_max_age_seconds=settings.market_data_max_age_seconds,
     )
 
@@ -46,8 +40,6 @@ def serve() -> None:
     finally:
         server.stop(grace=5).wait()
         servicer.close()
-        portfolio_channel.close()
-        market_channel.close()
         engine.dispose()
 
 

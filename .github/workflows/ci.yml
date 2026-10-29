@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master, clean-main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Lint, migrate, and test
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16.4-alpine
+        env:
+          POSTGRES_DB: fintech
+          POSTGRES_USER: fintech_app
+          POSTGRES_PASSWORD: local_dev_only_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fintech_app -d fintech"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql+psycopg://fintech_app:local_dev_only_password@localhost:5432/fintech
+      DATABASE_TEST_URL: postgresql+psycopg://fintech_app:local_dev_only_password@localhost:5432/fintech
+      AUTH_ALLOW_EPHEMERAL_KEYS: "true"
+      ENVIRONMENT: development
+      ORDER_SERVICE_TOKEN: ci_internal_service_token
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint
+        run: make lint
+
+      - name: Generate gRPC stubs
+        run: make gen-proto
+
+      - name: Apply migrations
+        working-directory: database
+        run: PYTHONPATH=.. alembic -c alembic.ini upgrade head
+
+      - name: Unit and integration suites
+        run: make test-unit test-integration
+
+      - name: Per-service suites
+        run: make test-services
+
+      - name: Security suite
+        run: make test-security
+
+      - name: End-to-end suite
+        run: make test-e2e
+
+  frontend:
+    name: Build frontend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Build
+        run: npm run build

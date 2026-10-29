@@ -12,6 +12,9 @@ class PortfolioSettings(ServiceSettings):
     grpc_port: int = Field(default=50054, ge=1024, le=65535)
     order_service_token: SecretStr = SecretStr(DEVELOPMENT_ORDER_SERVICE_TOKEN)
     market_data_max_age_seconds: int = Field(default=5, ge=1, le=300)
+    reconciliation_enabled: bool = True
+    reconciliation_interval_seconds: int = Field(default=300, ge=30, le=86400)
+    reconciliation_repair: bool = True
 
     @model_validator(mode="after")
     def require_internal_token_outside_development(self):

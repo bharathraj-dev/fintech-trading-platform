@@ -22,6 +22,8 @@ from .grpc_service import MarketDataServicer
 from .routes import router
 from .service import MarketRuntime
 
+from common.metrics import install_metrics
+
 logger = logging.getLogger(__name__)
 
 
@@ -55,6 +57,7 @@ def create_app(runtime: MarketRuntime, session_factory: sessionmaker, redis_clie
             logger.exception("Market health check failed")
             return JSONResponse(status_code=503, content={"status": "unavailable", "service": "market-service"})
 
+    install_metrics(app, "market-service")
     return app
 
 

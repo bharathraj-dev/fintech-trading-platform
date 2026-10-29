@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import select, update, and_, text
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from database.models import (
@@ -63,6 +63,41 @@ def _check_idempotency(session: Session, user_id: UUID, scope: str, key: str, re
             raise WalletError("IDEMPOTENCY_CONFLICT", "Idempotency key reused with different request")
         return existing.response_body
     return None
+
+
+def _require_wallet_account(session: Session, user_id: UUID, account_id: UUID) -> WalletAccount:
+    """Load a wallet account, rejecting accounts owned by a different user."""
+    account = session.get(WalletAccount, account_id)
+    if account is None or account.user_id != user_id or account.status != "active":
+        raise WalletError("ACCOUNT_NOT_FOUND", "Wallet account does not belong to the authenticated user")
+    return account
+
+
+def _require_reservation_owner(session: Session, user_id: UUID, reservation_id: UUID) -> list[LedgerEntry]:
+    """Return a reservation's opening entries, rejecting reservations opened by another user.
+
+    A reservation credits the user's ``user:<id>:<asset>:available`` ledger account and
+    debits the shared ``system:locked:<asset>`` liability, so the owner is identified by
+    the user-scoped leg rather than by the wallet account supplied in the request.
+    """
+    entries = list(
+        session.scalars(
+            select(LedgerEntry).where(
+                LedgerEntry.reference_type == "reservation",
+                LedgerEntry.reference_id == str(reservation_id),
+            )
+        )
+    )
+    if not entries:
+        raise WalletError("RESERVATION_NOT_FOUND", "Reservation does not exist or already finalized")
+    codes = session.scalars(
+        select(LedgerAccount.account_code).where(
+            LedgerAccount.id.in_([entry.ledger_account_id for entry in entries])
+        )
+    )
+    if not any(code.startswith(f"user:{user_id}:") for code in codes):
+        raise WalletError("RESERVATION_FORBIDDEN", "Reservation belongs to another account")
+    return entries
 
 
 def _record_idempotency(session: Session, user_id: UUID, scope: str, key: str, request_hash: str, response_body: dict) -> None:
@@ -173,15 +208,9 @@ def release_reservation(
     if cached is not None:
         return cached
 
-    # Verify the reservation exists in ledger and hasn't been committed/released
-    entries = session.scalars(
-        select(LedgerEntry).where(
-            LedgerEntry.reference_type == "reservation",
-            LedgerEntry.reference_id == str(reservation_id),
-        )
-    ).all()
-    if not entries:
-        raise WalletError("RESERVATION_NOT_FOUND", "Reservation does not exist or already finalized")
+    # Verify the reservation belongs to the caller and hasn't been committed/released
+    entries = _require_reservation_owner(session, user_id, reservation_id)
+    account = _require_wallet_account(session, user_id, account_id)
 
     # Find the locked amount from the original reservation
     locked_entry = next((e for e in entries if e.direction == "debit"), None)
@@ -193,6 +222,8 @@ def release_reservation(
     if ledger_account is None:
         raise WalletError("INVALID_RESERVATION_STATE", "Cannot find ledger account for reservation")
     asset = ledger_account.asset
+    if account.asset != asset:
+        raise WalletError("INVALID_RESERVATION_STATE", "Reservation asset does not match the released account")
 
     # Release: debit locked liability, credit back to available
     result = session.execute(
@@ -283,15 +314,12 @@ def commit_reservation(
     if total_debits != total_credits:
         raise WalletError("DOUBLE_ENTRY_VIOLATION", f"Debits ({total_debits}) != Credits ({total_credits})")
 
-    # Verify reservation exists and is still open
-    res_entries = session.scalars(
-        select(LedgerEntry).where(
-            LedgerEntry.reference_type == "reservation",
-            LedgerEntry.reference_id == str(reservation_id),
-        )
-    ).all()
-    if not res_entries:
-        raise WalletError("RESERVATION_NOT_FOUND", "Reservation not found for commit")
+    # Verify the reservation belongs to the caller and is still open
+    _require_reservation_owner(session, user_id, reservation_id)
+    debit_account = _require_wallet_account(session, user_id, debit_account_id)
+    credit_account = _require_wallet_account(session, user_id, credit_account_id)
+    if debit_account.asset != debit_asset or credit_account.asset != credit_asset:
+        raise WalletError("INVALID_RESERVATION_STATE", "Settlement asset does not match the supplied accounts")
 
     # Release the locked funds from debit account
     release_result = session.execute(
@@ -331,6 +359,7 @@ def commit_reservation(
     if fee_amount > 0 and fee_asset:
         fee_account = session.scalar(
             select(WalletAccount).where(
+                WalletAccount.user_id == user_id,
                 WalletAccount.asset == fee_asset,
                 WalletAccount.status == "active",
             )

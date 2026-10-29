@@ -1,13 +1,65 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { AppShell } from "../../components/AppShell";
 import { OrderForm } from "../../components/trading/OrderForm";
 import { OrderHistory } from "../../components/trading/OrderHistory";
 import { Card } from "../../components/ui/Card";
-import { ContractNotice } from "../../components/ui/ContractNotice";
+import { Loading } from "../../components/ui/Loading";
+import { api } from "../../lib/api";
 import type { Instrument, Order } from "../../lib/types";
 
 export default function OrdersPage() {
-    const instruments: Instrument[] = []; const orders: Order[] = [];
-    return <AppShell><header className="topbar"><div><div className="eyebrow">Execution control</div><h1>Orders</h1><p className="muted">Every command will carry an idempotency key after the order contract is validated.</p></div></header><ContractNotice dependency="order REST schema, validation, idempotency, and cancellation routes" /><div className="grid grid-2"><Card title="New limit order"><OrderForm instruments={instruments} /></Card><Card title="Order history"><OrderHistory orders={orders} onCancel={async () => undefined} /><ContractNotice dependency="order history response" /></Card></div></AppShell>;
+  const [instruments, setInstruments] = useState<Instrument[]>([]);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  async function loadData() {
+    try {
+      const [insts, ords] = await Promise.all([
+        api.getInstruments().catch(() => []),
+        api.getOrders().catch(() => []),
+      ]);
+      setInstruments(insts);
+      setOrders(ords);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadData();
+    const interval = setInterval(loadData, 4000);
+    return () => clearInterval(interval);
+  }, []);
+
+  async function handleCancel(orderId: string) {
+    await api.cancelOrder(orderId);
+    await loadData();
+  }
+
+  return (
+    <AppShell>
+      <header className="topbar">
+        <div>
+          <div className="eyebrow">Execution control</div>
+          <h1>Orders</h1>
+          <p className="muted">Manage and monitor live orders, executions, and idempotency guarantees.</p>
+        </div>
+      </header>
+
+      {loading ? (
+        <Loading />
+      ) : (
+        <div className="grid grid-2">
+          <Card title="New order">
+            <OrderForm instruments={instruments} />
+          </Card>
+          <Card title="Order history">
+            <OrderHistory orders={orders} onCancel={handleCancel} />
+          </Card>
+        </div>
+      )}
+    </AppShell>
+  );
 }

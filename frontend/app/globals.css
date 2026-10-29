@@ -271,22 +271,6 @@ label {
     background: #f8e5e2;
 }
 
-.chart {
-    height: 220px;
-    display: flex;
-    align-items: flex-end;
-    gap: 4px;
-    border-bottom: 1px solid var(--line);
-    padding: 15px 0 0;
-}
-
-.bar {
-    flex: 1;
-    min-width: 3px;
-    background: var(--green);
-    opacity: .72;
-}
-
 .login {
     min-height: 100vh;
     display: grid;
@@ -348,4 +332,574 @@ label {
     .metric strong {
         font-size: 22px;
     }
+}
+
+/* History, Learn and Assistant ------------------------------------------------ */
+
+.chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.chip {
+    border: 1px solid var(--line);
+    background: var(--panel);
+    border-radius: 999px;
+    padding: 6px 14px;
+    cursor: pointer;
+    color: var(--muted);
+}
+
+.chip.active {
+    background: var(--mint);
+    border-color: var(--green);
+    color: var(--green);
+    font-weight: 600;
+}
+
+.spacer {
+    flex: 1;
+}
+
+.stack {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.line-chart {
+    position: relative;
+    width: 100%;
+}
+
+/* viewBox is 1000x280 with preserveAspectRatio=none, so the drawn height must be
+   pinned here or the path stretches to the card height. */
+.line-chart svg {
+    display: block;
+    width: 100%;
+    height: 280px;
+}
+
+.line-chart-axis {
+    display: flex;
+    justify-content: space-between;
+    padding-top: 6px;
+    font-size: 12px;
+    color: var(--muted);
+}
+
+.chart-empty {
+    padding: 40px 0;
+    text-align: center;
+    color: var(--muted);
+}
+
+/* Price/volume terminal chart ------------------------------------------------ */
+
+/* One shared gutter width so the axis labels, the plot and the volume row all line
+   up on the same vertical rule. */
+.tv-chart {
+    --tv-gutter: 66px;
+    margin-top: 18px;
+}
+
+.tv-plot {
+    display: flex;
+    gap: 10px;
+}
+
+.tv-yaxis {
+    width: var(--tv-gutter);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    /* Matches the 8px top/bottom padding inside the plot area of the SVG. */
+    padding: 8px 0;
+    font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--muted);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Center each label on its gridline rather than on its own box edge. */
+.tv-yaxis span {
+    line-height: 1;
+    transform: translateY(-50%);
+}
+
+.tv-canvas {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+}
+
+/* viewBox is 1000 x the pixel height with preserveAspectRatio=none, so the drawn
+   size has to be pinned or the path stretches with the card. */
+.tv-canvas svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.tv-tooltip {
+    position: absolute;
+    top: 4px;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 7px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--panel);
+    box-shadow: 0 8px 20px rgba(23, 35, 31, .12);
+    font-size: 12px;
+    white-space: nowrap;
+    pointer-events: none;
+    transition: opacity .08s linear;
+    z-index: 2;
+}
+
+.tv-tooltip.hidden {
+    opacity: 0;
+}
+
+.tv-tooltip strong {
+    font-size: 15px;
+    font-variant-numeric: tabular-nums;
+}
+
+.tv-tooltip span {
+    color: var(--muted);
+}
+
+.tv-xaxis {
+    display: flex;
+    justify-content: space-between;
+    margin-left: calc(var(--tv-gutter) + 10px);
+    padding-top: 10px;
+    font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--muted);
+}
+
+/* Wrapping splits "26 Oct, 20:15" across two ragged lines; the phone breakpoint drops
+   the inner ticks instead. */
+.tv-xaxis span {
+    white-space: nowrap;
+}
+
+.tv-vol-row {
+    display: flex;
+    gap: 10px;
+    margin-top: 12px;
+}
+
+.tv-vol-axis {
+    width: var(--tv-gutter);
+    padding-top: 2px;
+    text-align: right;
+    font: 10px ui-monospace, SFMono-Regular, Menlo, monospace;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    color: var(--muted);
+}
+
+.tv-vol {
+    flex: 1;
+    min-width: 0;
+    height: 72px;
+    display: block;
+}
+
+.tv-vol-legend {
+    display: flex;
+    justify-content: space-between;
+    margin-left: calc(var(--tv-gutter) + 10px);
+    padding-top: 4px;
+    font-size: 11px;
+    color: var(--muted);
+}
+
+/* Candlesticks --------------------------------------------------------------- */
+
+/* The tooltip carries four prices instead of one, so it needs a label/value grid. */
+.cdl-tooltip dl {
+    display: grid;
+    grid-template-columns: auto auto;
+    gap: 1px 12px;
+    margin: 4px 0 0;
+}
+
+.cdl-tooltip dl div {
+    display: contents;
+}
+
+.cdl-tooltip dt {
+    font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--muted);
+}
+
+.cdl-tooltip dd {
+    margin: 0;
+    text-align: right;
+    font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums;
+}
+
+.cdl-tooltip .cdl-up {
+    color: var(--green);
+}
+
+.cdl-tooltip .cdl-down {
+    color: var(--red);
+}
+
+.cdl-key {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    margin-left: calc(var(--tv-gutter) + 10px);
+    padding-top: 8px;
+    font-size: 11px;
+    color: var(--muted);
+}
+
+.cdl-key span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.cdl-swatch {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+}
+
+.cdl-swatch-up {
+    background: var(--green);
+}
+
+.cdl-swatch-down {
+    background: var(--red);
+}
+
+.chart-note {
+    margin: 10px 0 0;
+    font-size: 12px;
+}
+
+/* Quote strip + analytics grid ---------------------------------------------- */
+
+.quote-strip {
+    display: flex;
+    align-items: flex-end;
+    gap: 18px;
+    flex-wrap: wrap;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--line);
+}
+
+.quote-symbol {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    color: var(--muted);
+}
+
+.quote-price {
+    font-size: 38px;
+    font-weight: 700;
+    letter-spacing: -.02em;
+    line-height: 1.15;
+    margin-top: 4px;
+    font-variant-numeric: tabular-nums;
+}
+
+.quote-change {
+    font-size: 14px;
+    margin-top: 2px;
+    font-variant-numeric: tabular-nums;
+}
+
+.quote-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.range-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 16px;
+}
+
+.analytics-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin-top: 6px;
+}
+
+.analytics-col {
+    padding: 0 20px;
+    border-left: 1px solid var(--line);
+}
+
+.analytics-col:first-child {
+    padding-left: 0;
+    border-left: none;
+}
+
+.analytics-col h4 {
+    margin: 4px 0 8px;
+    font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
+    letter-spacing: .14em;
+    text-transform: uppercase;
+    color: var(--green);
+}
+
+.stat-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 0;
+    border-bottom: 1px dashed var(--line);
+    font-size: 14px;
+}
+
+.stat-row:last-child {
+    border-bottom: none;
+}
+
+.stat-value {
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+
+.stat-aside {
+    font-style: normal;
+    font-size: 11px;
+    margin-left: 6px;
+    color: var(--muted);
+}
+
+/* A dash is a real answer, not an empty cell, so it reads as a tooltip target. */
+.stat-dash {
+    color: var(--muted);
+    cursor: help;
+    border-bottom: 1px dotted var(--line);
+}
+
+.analytics-note {
+    margin: 14px 0 0;
+    font-size: 12px;
+    max-width: 78ch;
+}
+
+@media (max-width: 760px) {
+    .analytics-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .analytics-col {
+        padding: 12px 0 0;
+        border-left: none;
+        border-top: 1px solid var(--line);
+    }
+
+    .analytics-col:first-child {
+        border-top: none;
+        padding-top: 0;
+    }
+}
+
+@media (max-width: 580px) {
+    .tv-chart {
+        --tv-gutter: 52px;
+    }
+
+    .quote-price {
+        font-size: 30px;
+    }
+
+    /* Five date-and-time labels do not fit a phone card. Dropping the inner two
+       leaves first, middle and last, which still describe the window. */
+    .tv-xaxis span:nth-child(2),
+    .tv-xaxis span:nth-child(4) {
+        display: none;
+    }
+}
+
+.lesson-toggle {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    width: 100%;
+    padding: 0;
+    border: none;
+    background: none;
+    cursor: pointer;
+    text-align: left;
+    color: inherit;
+}
+
+.lesson-index {
+    color: var(--green);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.lesson-heading {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.lesson-meta {
+    white-space: nowrap;
+    font-size: 13px;
+}
+
+.lesson-body {
+    margin-top: 14px;
+    border-top: 1px solid var(--line);
+    padding-top: 14px;
+}
+
+.lesson-body p {
+    margin: 0 0 10px;
+    line-height: 1.6;
+}
+
+.lesson-body h4 {
+    margin: 14px 0 6px;
+    font-size: 13px;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    color: var(--muted);
+}
+
+.lesson-list {
+    margin: 0 0 14px;
+    padding-left: 20px;
+    line-height: 1.6;
+}
+
+.resource-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 12px;
+}
+
+.resource {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 14px;
+    background: var(--panel);
+    transition: border-color .15s;
+}
+
+.resource:hover {
+    border-color: var(--green);
+}
+
+.resource-kind {
+    font-size: 11px;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--green);
+}
+
+.resource-why {
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--muted);
+}
+
+.assistant-empty {
+    margin-bottom: 14px;
+}
+
+.chat-log {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-height: 52vh;
+    overflow-y: auto;
+    padding-right: 4px;
+}
+
+.chat-bubble {
+    max-width: 80%;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 10px 14px;
+}
+
+.chat-bubble.user {
+    align-self: flex-end;
+    background: var(--mint);
+    border-color: #c7e3d4;
+}
+
+.chat-bubble.assistant {
+    align-self: flex-start;
+    background: var(--panel);
+}
+
+.chat-text p {
+    margin: 0 0 6px;
+    line-height: 1.55;
+}
+
+.chat-text p:last-child {
+    margin-bottom: 0;
+}
+
+/* Hanging indent so a wrapped bullet still lines up under its text, not its marker. */
+.chat-bullet {
+    padding-left: 14px;
+    text-indent: -14px;
+}
+
+.chat-bullet::before {
+    content: "•  ";
+}
+
+.chat-gap {
+    height: 6px;
+}
+
+.chat-meta {
+    margin-top: 8px;
+    font-size: 12px;
+}
+
+.chat-form {
+    display: flex;
+    gap: 10px;
+    margin-top: 14px;
+}
+
+.chat-form input {
+    flex: 1;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 10px 12px;
+    background: var(--panel);
+    color: var(--ink);
 }
