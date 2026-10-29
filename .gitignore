@@ -9,6 +9,9 @@ node_modules/
 out/
 *.tsbuildinfo
 
+# Frontend test coverage output
+frontend/coverage/
+
 # Python generated files
 __pycache__/
 **/__pycache__/

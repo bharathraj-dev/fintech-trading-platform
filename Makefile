@@ -1,5 +1,5 @@
 .PHONY: help up down restart rebuild logs ps migrate gen-proto seed-history lint test test-unit test-integration \
-        test-e2e test-security test-services test-database test-frontend build-frontend admin clean
+        test-e2e test-security test-services test-database test-frontend build-frontend admin clean verify
 
 PYTHON ?= python3
 PYTEST ?= $(PYTHON) -m pytest
@@ -31,6 +31,7 @@ help:
 	@echo "  make test-e2e          - End-to-end flows (skips when the stack is unavailable)"
 	@echo "  make test-security     - Authorization, idempotency, and double-spend checks"
 	@echo "  make lint              - Ruff static analysis"
+	@echo "  make verify            - Lint, backend suites and frontend tests before merging"
 	@echo "  make build-frontend    - Build the Next.js production bundle"
 	@echo "  make clean             - Remove caches and generated stubs"
 
@@ -138,8 +139,15 @@ lint:
 build-frontend:
 	cd frontend && npm ci && npm run build
 
+# `next lint` is deliberately absent: the repo ships no ESLint config, and Next 15
+# prompts interactively to create one, which hangs in CI. Tests plus typecheck are
+# what actually gate a merge.
 test-frontend:
-	cd frontend && npm run lint --if-present && npm run typecheck --if-present
+	cd frontend && npm run test --if-present && npm run typecheck --if-present
+
+# The single gate a branch must pass before it is merged. Each target stays callable
+# on its own so a developer can run only the part they touched.
+verify: lint test test-frontend
 
 clean:
 	find . -type d -name "__pycache__" -prune -exec rm -rf {} +
