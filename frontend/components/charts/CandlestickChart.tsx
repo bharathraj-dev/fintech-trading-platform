@@ -2,14 +2,10 @@
 
 import { useMemo, useState } from "react";
 
-export type Candle = {
-    open_time: string;
-    open?: string | number;
-    high?: string | number;
-    low?: string | number;
-    close: string | number;
-    volume?: string | number;
-};
+import type { Candle } from "../../lib/types";
+
+// Re-exported so existing callers can keep importing it from the chart component.
+export type { Candle };
 
 type Bar = { t: number; open: number; high: number; low: number; close: number; volume: number };
 

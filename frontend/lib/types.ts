@@ -8,6 +8,23 @@ export type Portfolio = { portfolio_value: DecimalValue; available_cash: Decimal
 
 export type UserProfile = { id: string; username: string; email: string; display_name?: string | null; status: string; role?: "trader" | "admin" | string; kyc_status: string; created_at: string };
 
+// The auth service answers with its own user shape: no kyc_status, because it does not
+// own that record.
+export type AuthUser = { id: string; username: string; email: string; status: string; role?: "trader" | "admin" | string; created_at: string };
+
+// Shared with the chart components: the candle feed and the daily history endpoint
+// return the same rows.
+export type Candle = { open_time: string; open?: string | number; high?: string | number; low?: string | number; close: string | number; volume?: string | number };
+
+// The snapshot endpoint may send a level as [price, quantity] or as an object, so both
+// shapes are accepted and normalised at the call site.
+export type RawPriceLevel = [DecimalValue, DecimalValue] | { price: DecimalValue; quantity: DecimalValue };
+
+export type MarketSnapshot = { instrument_id?: string; sequence?: number; event_time?: string; last_price?: DecimalValue; bids?: RawPriceLevel[]; asks?: RawPriceLevel[] };
+
+// The GraphQL dashboard service uses camelCase where the REST services use snake_case.
+export type GraphqlPosition = { instrumentId: string; symbol?: string; quantity: DecimalValue; averageEntryPrice: DecimalValue; markPrice: DecimalValue; marketValue: DecimalValue; realizedPnl: DecimalValue; unrealizedPnl: DecimalValue };
+
 export type KycSubmission = { legal_name: string; date_of_birth: string; country: string; document_type: "passport" | "national_id" | "drivers_license"; document_number: string };
 
 export type KycRecord = { id: string; legal_name: string; country: string; document_type: string; document_last4: string; status: string; reviewer_note?: string | null; submitted_at: string; reviewed_at?: string | null };

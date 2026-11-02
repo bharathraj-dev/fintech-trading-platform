@@ -32,8 +32,8 @@ export default function LoginPage() {
         storeToken(res.access_token);
         router.push("/dashboard");
       }
-    } catch (err: any) {
-      setError(err.message || "Authentication failed. Check your credentials.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Authentication failed. Check your credentials.");
     } finally {
       setLoading(false);
     }

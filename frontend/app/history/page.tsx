@@ -6,16 +6,7 @@ import { PriceVolumeChart, type SeriesPoint } from "../../components/charts/Pric
 import { Card } from "../../components/ui/Card";
 import { Loading } from "../../components/ui/Loading";
 import { api } from "../../lib/api";
-import type { Instrument } from "../../lib/types";
-
-type Candle = {
-  open_time: string;
-  open?: string | number;
-  high?: string | number;
-  low?: string | number;
-  close: string | number;
-  volume?: string | number;
-};
+import type { Candle, Instrument } from "../../lib/types";
 
 const DAY = 86_400_000;
 

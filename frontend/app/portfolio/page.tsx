@@ -7,7 +7,7 @@ import { Card } from "../../components/ui/Card";
 import { Loading } from "../../components/ui/Loading";
 import { api } from "../../lib/api";
 import { graphqlRequest } from "../../lib/graphql";
-import type { Balance, Position } from "../../lib/types";
+import type { Balance, GraphqlPosition, Position } from "../../lib/types";
 
 export default function PortfolioPage() {
   const [balances, setBalances] = useState<Balance[]>([]);
@@ -30,7 +30,7 @@ export default function PortfolioPage() {
             realizedPnl: string;
             unrealizedPnl: string;
           };
-          positions: any[];
+          positions: GraphqlPosition[];
         }>(`
           query {
             dashboard {

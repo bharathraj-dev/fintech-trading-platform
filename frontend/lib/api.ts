@@ -1,14 +1,16 @@
 import { getToken } from "./auth";
 import type {
   AuditEvent,
+  AuthUser,
   Balance,
+  Candle,
   FundingResult,
   FundingTransaction,
   Instrument,
   KycStatus,
   KycSubmission,
+  MarketSnapshot,
   Order,
-  Portfolio,
   UserProfile,
   WithdrawalReview,
 } from "./types";
@@ -30,9 +32,25 @@ function getHeaders(token?: string, idempotencyKey?: string): HeadersInit {
   return headers;
 }
 
+// The order endpoints name a few fields differently from the Order type (id/order_id,
+// order_type/type) and send money as either strings or numbers.
+type RawOrderRow = {
+  id?: string;
+  order_id?: string;
+  instrument_id: string;
+  side: string;
+  order_type?: string;
+  type?: string;
+  quantity: string | number;
+  limit_price?: string | number | null;
+  executed_quantity?: string | number | null;
+  state: string;
+  created_at?: string;
+};
+
 export const api = {
   // Auth
-  login: async (email: string, password: string): Promise<{ access_token: string; user: any }> => {
+  login: async (email: string, password: string): Promise<{ access_token: string; user: AuthUser }> => {
     const res = await fetch(`${API_BASE}/api/auth/login`, {
       method: "POST",
       headers: getHeaders(),
@@ -44,7 +62,7 @@ export const api = {
     return res.json();
   },
 
-  register: async (username: string, email: string, password: string): Promise<{ access_token: string; user: any }> => {
+  register: async (username: string, email: string, password: string): Promise<{ access_token: string; user: AuthUser }> => {
     const res = await fetch(`${API_BASE}/api/auth/register`, {
       method: "POST",
       headers: getHeaders(),
@@ -73,7 +91,7 @@ export const api = {
     return data.instruments || data;
   },
 
-  getMarketSnapshot: async (instrumentId: string): Promise<any> => {
+  getMarketSnapshot: async (instrumentId: string): Promise<MarketSnapshot | null> => {
     const res = await fetch(`${API_BASE}/api/market/snapshot/${instrumentId}`, {
       headers: getHeaders(),
     });
@@ -83,7 +101,7 @@ export const api = {
 
   // `interval` is the API's parameter name; sending `timeframe` was silently
   // rejected with a 422 and every caller swallowed it, so charts started empty.
-  getCandles: async (instrumentId: string, interval = "1m", limit?: number): Promise<any[]> => {
+  getCandles: async (instrumentId: string, interval = "1m", limit?: number): Promise<Candle[]> => {
     const query = new URLSearchParams({ interval });
     if (limit) query.set("limit", String(limit));
     const res = await fetch(`${API_BASE}/api/market/candles/${instrumentId}?${query.toString()}`, {
@@ -94,7 +112,7 @@ export const api = {
   },
 
   // Multi-year daily bars backed by the history seeder (~3,900 rows for 15 years).
-  getDailyHistory: async (instrumentId: string, limit = 4000): Promise<any[]> =>
+  getDailyHistory: async (instrumentId: string, limit = 4000): Promise<Candle[]> =>
     api.getCandles(instrumentId, "1d", limit),
 
   // Platform assistant. Server decides whether a model or the local engine answers.
@@ -119,7 +137,7 @@ export const api = {
     });
     if (!res.ok) return [];
     const orders = await res.json();
-    return orders.map((o: any) => ({
+    return orders.map((o: RawOrderRow) => ({
       order_id: o.id || o.order_id,
       instrument_id: o.instrument_id,
       side: o.side,

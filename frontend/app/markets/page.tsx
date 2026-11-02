@@ -105,8 +105,10 @@ export default function MarketsPage() {
       try {
         const insts = await api.getInstruments();
         setInstruments(insts);
-        if (insts.length > 0 && !selectedInstrument) {
-          setSelectedInstrument(insts[0]);
+        if (insts.length > 0) {
+          // Functional update: reading selectedInstrument here would make the effect depend
+          // on it and refetch the instrument list on every selection.
+          setSelectedInstrument((current) => current ?? insts[0]);
         }
       } finally {
         setLoading(false);
@@ -141,10 +143,10 @@ export default function MarketsPage() {
     api.getMarketSnapshot(selectedInstrument.instrument_id).then((snap) => {
       if (snap) {
         if (snap.bids) {
-          setBids(snap.bids.map((b: any) => Array.isArray(b) ? { price: String(b[0]), quantity: String(b[1]) } : { price: String(b.price), quantity: String(b.quantity) }));
+          setBids(snap.bids.map((b) => Array.isArray(b) ? { price: String(b[0]), quantity: String(b[1]) } : { price: String(b.price), quantity: String(b.quantity) }));
         }
         if (snap.asks) {
-          setAsks(snap.asks.map((a: any) => Array.isArray(a) ? { price: String(a[0]), quantity: String(a[1]) } : { price: String(a.price), quantity: String(a.quantity) }));
+          setAsks(snap.asks.map((a) => Array.isArray(a) ? { price: String(a[0]), quantity: String(a[1]) } : { price: String(a.price), quantity: String(a.quantity) }));
         }
       }
     }).catch(() => null);
@@ -160,10 +162,10 @@ export default function MarketsPage() {
             setCandles((prev) => foldTick(prev, price, size, eventTime, step, limit));
           }
           if (msg.bids && Array.isArray(msg.bids)) {
-            setBids(msg.bids.map((b: any) => Array.isArray(b) ? { price: String(b[0]), quantity: String(b[1]) } : { price: String(b.price), quantity: String(b.quantity) }));
+            setBids(msg.bids.map((b) => Array.isArray(b) ? { price: String(b[0]), quantity: String(b[1]) } : { price: String(b.price), quantity: String(b.quantity) }));
           }
           if (msg.asks && Array.isArray(msg.asks)) {
-            setAsks(msg.asks.map((a: any) => Array.isArray(a) ? { price: String(a[0]), quantity: String(a[1]) } : { price: String(a.price), quantity: String(a.quantity) }));
+            setAsks(msg.asks.map((a) => Array.isArray(a) ? { price: String(a[0]), quantity: String(a[1]) } : { price: String(a.price), quantity: String(a.quantity) }));
           }
         }
       },
