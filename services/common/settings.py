@@ -37,4 +37,5 @@ class ServiceSettings(BaseSettings):
 
 @lru_cache(maxsize=1)
 def get_settings() -> ServiceSettings:
-    return ServiceSettings()
+    # pydantic-settings fills required fields from the environment, which pyright cannot see.
+    return ServiceSettings()  # pyright: ignore[reportCallIssue]

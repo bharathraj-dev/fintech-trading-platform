@@ -134,7 +134,9 @@ class PortfolioServicer(portfolio_pb2_grpc.PortfolioServiceServicer):
             account_id = UUID(requested)
         except ValueError:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "account_id must be a user UUID")
-            raise AssertionError
+            # context.abort always raises; this keeps the branch explicitly terminal for
+            # type checkers without chaining a confusing ValueError to the traceback.
+            raise AssertionError from None
         if authenticated is not None and authenticated != account_id:
             context.abort(grpc.StatusCode.PERMISSION_DENIED, "account_id does not match authenticated user")
         return account_id
@@ -306,7 +308,7 @@ class PortfolioServicer(portfolio_pb2_grpc.PortfolioServiceServicer):
         response.as_of.FromDatetime(response_time)
         return response, position_rows
 
-    def CheckInventory(self, request, context):
+    def CheckInventory(self, request, context: grpc.ServicerContext):
         user_id = self._authorize(context, require_user=True)
         account_id = self._check_account(request.account_id, user_id, context)
         try:
@@ -354,7 +356,7 @@ class PortfolioServicer(portfolio_pb2_grpc.PortfolioServiceServicer):
             logger.exception("Portfolio query failed")
             context.abort(grpc.StatusCode.UNAVAILABLE, "Portfolio data is unavailable")
 
-    def ApplyExecution(self, request, context):
+    def ApplyExecution(self, request, context: grpc.ServicerContext):
         self._authorize(context, require_user=False)
         try:
             execution_id = UUID(request.execution_id)

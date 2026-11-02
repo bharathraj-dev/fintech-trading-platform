@@ -24,7 +24,8 @@ from .clients import PortfolioClient, WalletClient
 from .config import SettlementSettings
 from .settler import SettlementRunner, queue_counts
 
-settings = SettlementSettings()
+# pydantic-settings fills required fields from the environment, which pyright cannot see.
+settings = SettlementSettings()  # pyright: ignore[reportCallIssue]
 configure_logging(settings.log_level)
 logger = logging.getLogger(__name__)
 

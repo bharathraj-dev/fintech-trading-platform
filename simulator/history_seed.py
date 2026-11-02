@@ -22,12 +22,13 @@ import io
 import json
 import logging
 import urllib.request
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from math import sqrt
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 # Database imports stay inside the functions that need them so `--export` runs with the
@@ -104,10 +105,12 @@ def _decimal(value: object) -> Decimal | None:
 
 
 def _bar(open_time: datetime, o, h, lo, c, v) -> DailyBar | None:
-    values = [_decimal(x) for x in (o, h, lo, c)]
-    if any(value is None for value in values):
+    open_price = _decimal(o)
+    high_price = _decimal(h)
+    low_price = _decimal(lo)
+    close_price = _decimal(c)
+    if open_price is None or high_price is None or low_price is None or close_price is None:
         return None
-    open_price, high_price, low_price, close_price = values  # type: ignore[misc]
     # Clamp instead of rejecting. Upstream feeds occasionally print a high below the
     # close after rounding, and dropping those rows punched holes in otherwise
     # continuous history (the chart then drew a straight line across the gap).
@@ -449,7 +452,7 @@ def _row(bar: DailyBar) -> list[str]:
     ]
 
 
-def _rows_to_bars(rows: list[object], symbol: str) -> list[DailyBar]:
+def _rows_to_bars(rows: Sequence[Sequence[Any]], symbol: str) -> list[DailyBar]:
     bars: list[DailyBar] = []
     for row in rows:
         try:

@@ -115,12 +115,14 @@ class MarketDataServicer(market_pb2_grpc.MarketDataServiceServicer):
         stream_keys = {f"market:ticks:{instrument.id}": f"{request.from_sequence}-0" for instrument in instruments}
         try:
             for stream_key, _ in stream_keys.items():
+                # redis-py 6.4.0 annotates the sync client's stream reads as Awaitable[Any] | Any,
+                # so every use of their results needs a suppression until that stub is fixed.
                 first_entry = self.redis.xrange(stream_key, count=1)
-                if first_entry and request.from_sequence + 1 < int(first_entry[0][0].split("-")[0]):
+                if first_entry and request.from_sequence + 1 < int(first_entry[0][0].split("-")[0]):  # pyright: ignore[reportIndexIssue]
                     context.abort(grpc.StatusCode.OUT_OF_RANGE, "Requested market sequence has expired from the stream")
             while context.is_active():
-                entries = self.redis.xread(stream_keys, count=100, block=1000)
-                for stream_key, messages in entries:
+                entries = self.redis.xread(stream_keys, count=100, block=1000)  # pyright: ignore[reportArgumentType]
+                for stream_key, messages in entries:  # pyright: ignore[reportGeneralTypeIssues]
                     for entry_id, fields in messages:
                         stream_keys[stream_key] = entry_id
                         payload = json.loads(fields["payload"])
@@ -130,7 +132,7 @@ class MarketDataServicer(market_pb2_grpc.MarketDataServiceServicer):
         except Exception:
             context.abort(grpc.StatusCode.UNAVAILABLE, "Market stream is temporarily unavailable")
 
-    def GetOrderBook(self, request, context):
+    def GetOrderBook(self, request, context: grpc.ServicerContext):
         if len(request.instrument_ids) != 1:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Exactly one instrument_id is required")
         if request.depth > 1:

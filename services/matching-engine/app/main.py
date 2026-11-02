@@ -18,7 +18,8 @@ logger = logging.getLogger(__name__)
 
 
 def serve() -> None:
-    settings = MatchingSettings()
+    # pydantic-settings fills required fields from the environment, which pyright cannot see.
+    settings = MatchingSettings()  # pyright: ignore[reportCallIssue]
     engine = create_database_engine(DatabaseSettings(database_url=settings.database_url))
     session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     market_channel = grpc.insecure_channel(settings.market_grpc_target)

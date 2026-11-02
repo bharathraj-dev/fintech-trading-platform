@@ -10,7 +10,8 @@ class RiskServiceSettings(ServiceSettings):
     market_service_url: str = Field(default="http://market-service:8000", min_length=1)
     portfolio_grpc_target: str = Field(default="portfolio-service:50054", min_length=1)
     market_grpc_target: str = Field(default="market-service:50052", min_length=1)
-    order_service_token: SecretStr = SecretStr("local_dev_order_wallet_token_change_me")
+    # This service always configures the token, so narrowing the Optional base field is intended.
+    order_service_token: SecretStr = SecretStr("local_dev_order_wallet_token_change_me")  # pyright: ignore[reportIncompatibleVariableOverride]
     market_data_max_age_seconds: int = Field(default=5, ge=1, le=300)
 
     @field_validator("wallet_service_url")

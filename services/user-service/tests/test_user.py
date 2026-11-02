@@ -5,12 +5,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 
-pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_TEST_URL"), reason="DATABASE_TEST_URL is required")
-
-
 @pytest.fixture()
 def client(monkeypatch):
-    monkeypatch.setenv("DATABASE_URL", os.environ["DATABASE_TEST_URL"])
+    # Rejection happens in get_authenticated_user before any session is opened, so
+    # this test needs no database; it only needs the app to import.
     monkeypatch.setenv("AUTH_ALLOW_EPHEMERAL_KEYS", "true")
     monkeypatch.setenv("ENVIRONMENT", "development")
     sys.modules.pop("app.main", None)

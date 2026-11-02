@@ -204,13 +204,19 @@ def parse_decimal(value: str, scale: int) -> Decimal:
         parsed = Decimal(value)
     except InvalidOperation as error:
         raise ValueError("Decimal value is invalid") from error
+    if not parsed.is_finite():
+        raise ValueError("Decimal value exceeds NUMERIC(24,4) precision")
+    # The is_finite() check above makes this an int; typeshed still types the exponent as
+    # int | Literal['n', 'N', 'F'], so narrow it instead of comparing the union.
+    exponent = parsed.as_tuple().exponent
+    if not isinstance(exponent, int):
+        raise ValueError("Decimal value exceeds NUMERIC(24,4) precision")
     if (
-        not parsed.is_finite()
-        or parsed.as_tuple().exponent < -4
+        exponent < -4
         or len(parsed.as_tuple().digits) > 24
         or abs(parsed) >= Decimal("100000000000000000000")
     ):
         raise ValueError("Decimal value exceeds NUMERIC(24,4) precision")
-    if parsed.as_tuple().exponent < -scale:
+    if exponent < -scale:
         raise ValueError("Decimal value has more fractional digits than its declared scale")
     return parsed

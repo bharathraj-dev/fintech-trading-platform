@@ -4,6 +4,7 @@ These are pure unit tests: no database, because the writer's job is to build the
 and hand it to the caller's session so it commits with the change it describes.
 """
 
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -20,8 +21,13 @@ class _Session:
         self.added.append(instance)
 
 
+def _session() -> Any:
+    """Typed Any so the double can stand in for a Session without widening the real API."""
+    return _Session()
+
+
 def test_record_audit_builds_an_event_for_the_callers_session():
-    session = _Session()
+    session = _session()
     actor = uuid4()
     resource = uuid4()
 
@@ -45,7 +51,7 @@ def test_record_audit_builds_an_event_for_the_callers_session():
 
 
 def test_record_audit_accepts_a_system_actor_and_an_explicit_result():
-    event = record_audit(_Session(), "order.rejected", result="failure")
+    event = record_audit(_session(), "order.rejected", result="failure")
 
     assert event.actor_user_id is None
     assert event.result == "failure"
@@ -54,4 +60,4 @@ def test_record_audit_accepts_a_system_actor_and_an_explicit_result():
 
 def test_record_audit_refuses_an_unknown_result():
     with pytest.raises(ValueError, match="Unsupported audit result"):
-        record_audit(_Session(), "wallet.deposit", result="ok")
+        record_audit(_session(), "wallet.deposit", result="ok")

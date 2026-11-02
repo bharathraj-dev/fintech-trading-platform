@@ -1,0 +1,16 @@
+{
+    "include": ["services", "database", "simulator", "tests", "conftest.py"],
+    "exclude": [
+        "**/__pycache__",
+        "**/node_modules",
+        ".qoder",
+        ".worktrees",
+        "*.worktrees",
+        "frontend",
+        "generated"
+    ],
+    "extraPaths": [".", "services", "generated"],
+    "pythonVersion": "3.14",
+    "typeCheckingMode": "basic",
+    "reportMissingTypeStubs": false
+}

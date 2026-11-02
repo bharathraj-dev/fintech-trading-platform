@@ -2,6 +2,7 @@ import hashlib
 import logging
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN
+from typing import Literal, overload
 from uuid import UUID, uuid4
 
 import grpc
@@ -55,6 +56,14 @@ FAILURE_CODES = {
 
 class WalletUnavailable(Exception):
     pass
+
+
+@overload
+def _proto_decimal(message, field: str, required: Literal[True] = True) -> Decimal: ...
+
+
+@overload
+def _proto_decimal(message, field: str, required: Literal[False]) -> Decimal | None: ...
 
 
 def _proto_decimal(message, field: str, required: bool = True) -> Decimal | None:
@@ -227,7 +236,7 @@ class RiskServiceServicer(risk_pb2_grpc.RiskServiceServicer):
                 else risk_pb2.RISK_DECISION_REJECTED
             ),
             failure_code=FAILURE_CODES.get(
-                result.failure_code,
+                result.failure_code or "",
                 risk_pb2.RISK_FAILURE_CODE_UNSPECIFIED,
             ),
             failure_message=result.failure_message,
@@ -296,7 +305,7 @@ class RiskServiceServicer(risk_pb2_grpc.RiskServiceServicer):
             )
         )
 
-    def CheckOrder(self, request, context):
+    def CheckOrder(self, request, context: grpc.ServicerContext):
         authenticated = self._authenticate(context)
         if authenticated is None:
             return risk_pb2.RiskCheckResponse()

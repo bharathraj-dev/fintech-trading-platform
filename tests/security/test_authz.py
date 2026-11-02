@@ -80,7 +80,8 @@ def test_token_signed_by_an_untrusted_key_is_rejected(services, token_manager, r
     from common.settings import ServiceSettings
 
     rogue = TokenManager(
-        ServiceSettings(auth_allow_ephemeral_keys=True, environment="development")
+        # pydantic-settings fills database_url from the environment; pyright cannot see it.
+        ServiceSettings(auth_allow_ephemeral_keys=True, environment="development")  # pyright: ignore[reportCallIssue]
     )
     headers, user = register()
     claims = token_manager.decode(headers["Authorization"][7:])

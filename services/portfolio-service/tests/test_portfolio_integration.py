@@ -23,9 +23,11 @@ pytest.importorskip("generated.portfolio_pb2", reason="run `make gen-proto` firs
 from generated import market_pb2, matching_pb2, portfolio_pb2, portfolio_pb2_grpc
 
 
-@pytest.mark.skipif(os.getenv("RUN_PORTFOLIO_INTEGRATION") != "1", reason="requires the Phase 3E Compose stack")
+@pytest.mark.skipif(os.getenv("RUN_PORTFOLIO_INTEGRATION") != "1", reason="requires the running Compose stack")
 def test_portfolio_inventory_execution_replay_and_risk_snapshot():
-    channel = grpc.insecure_channel("127.0.0.1:50054")
+    # Runs inside the Compose network, where the service answers on its own name; no
+    # gRPC port is published to the host.
+    channel = grpc.insecure_channel("portfolio-service:50054")
     grpc.channel_ready_future(channel).result(timeout=5)
     stub = portfolio_pb2_grpc.PortfolioServiceStub(channel)
     service_metadata = (("x-internal-service-token", os.environ["ORDER_SERVICE_TOKEN"]),)

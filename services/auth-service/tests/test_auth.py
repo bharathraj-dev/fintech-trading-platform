@@ -3,14 +3,38 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
 
 
-pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_TEST_URL"), reason="DATABASE_TEST_URL is required")
+TEST_DB_URL = os.getenv(
+    "DATABASE_TEST_URL",
+    os.getenv(
+        "DATABASE_URL",
+        "postgresql+psycopg://fintech_app:local_dev_only_password@localhost:5432/fintech",
+    ),
+)
+
+engine = create_engine(TEST_DB_URL, pool_pre_ping=True)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def migrated_database():
+    """Skip when no migrated PostgreSQL is reachable.
+
+    This used to gate on DATABASE_TEST_URL being set, which only `make test-database`
+    exports, so the suite skipped under `make test` even with a migrated database
+    right there. Probing the database matches the other service suites.
+    """
+    try:
+        with engine.connect() as probe:
+            probe.execute(text("SELECT 1 FROM users LIMIT 1"))
+    except Exception as error:  # pragma: no cover - depends on the local environment
+        pytest.skip(f"Needs a migrated PostgreSQL at {TEST_DB_URL}: {error}")
 
 
 @pytest.fixture()
 def client(monkeypatch):
-    monkeypatch.setenv("DATABASE_URL", os.environ["DATABASE_TEST_URL"])
+    monkeypatch.setenv("DATABASE_URL", TEST_DB_URL)
     monkeypatch.setenv("AUTH_ALLOW_EPHEMERAL_KEYS", "true")
     monkeypatch.setenv("ENVIRONMENT", "development")
     from app.main import app

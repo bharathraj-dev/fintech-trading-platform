@@ -182,6 +182,7 @@ def test_withdrawal_at_threshold_is_held_and_never_paid(client, trader, db_sessi
     event = _audit(db_session, "wallet.withdrawal_held", body["transaction_id"])
     assert event is not None
     assert event.actor_user_id == user.id
+    assert event.metadata_json is not None
     assert Decimal(event.metadata_json["amount"]) == Decimal("120")
 
 
@@ -217,6 +218,7 @@ def test_operator_approval_pays_the_withdrawal(client, trader, operator, db_sess
     assert event is not None
     assert event.actor_user_id == admin.id
     assert event.result == "success"
+    assert event.metadata_json is not None
     assert event.metadata_json["subject_user_id"] == str(user.id)
 
     queue = client.get("/api/wallet/admin/withdrawals", headers=admin_headers).json()
@@ -368,6 +370,7 @@ def test_deposit_and_admin_credit_are_audited(client, trader, db_session):
     assert event is not None
     assert event.actor_user_id == user.id
     assert event.result == "success"
+    assert event.metadata_json is not None
     assert event.metadata_json["asset"] == "USD"
 
     credited = client.post(
@@ -384,5 +387,6 @@ def test_deposit_and_admin_credit_are_audited(client, trader, db_session):
 
     credit_event = _audit(db_session, "wallet.admin_credit", credited.json()["transaction_id"])
     assert credit_event is not None
+    assert credit_event.metadata_json is not None
     assert credit_event.metadata_json["status"] == "completed"
 

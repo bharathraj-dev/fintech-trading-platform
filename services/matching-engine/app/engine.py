@@ -421,6 +421,9 @@ class MatchingEngine:
             .where(MatchingSequence.instrument_id == instrument_id)
             .with_for_update()
         )
+        if sequence is None:
+            # The upsert above guarantees the row; a miss means the write did not land.
+            raise MatchingError(grpc.StatusCode.INTERNAL, "Priority sequence row is missing")
         next_value = int(sequence.next_priority_sequence) + 1
         if next_value > MAX_UINT64:
             raise MatchingError(grpc.StatusCode.RESOURCE_EXHAUSTED, "Instrument priority sequence is exhausted")
@@ -443,15 +446,20 @@ class MatchingEngine:
             query = query.order_by(MatchingOrder.limit_price.desc(), MatchingOrder.priority_sequence.asc())
         if lock:
             query = query.with_for_update()
-        return session.scalars(query).all()
+        return list(session.scalars(query).all())
 
     @staticmethod
     def _crosses(incoming: MatchingOrder, resting: MatchingOrder) -> bool:
+        resting_price = resting.limit_price
+        if resting_price is None:
+            # _opposite_book only ever returns limit and stop-limit orders, so a missing
+            # limit price is a data-consistency failure rather than a normal outcome.
+            raise MatchingError(grpc.StatusCode.INTERNAL, "Resting order has no limit price")
         if incoming.side == "buy":
             ceiling = incoming.price_protection_price if incoming.order_type == "market" else incoming.limit_price
-            return ceiling is not None and resting.limit_price <= ceiling
+            return ceiling is not None and resting_price <= ceiling
         floor = incoming.price_protection_price if incoming.order_type == "market" else incoming.limit_price
-        return floor is not None and resting.limit_price >= floor
+        return floor is not None and resting_price >= floor
 
     @staticmethod
     def _self_trade_blocked(incoming: MatchingOrder, candidates: list[MatchingOrder]) -> bool:

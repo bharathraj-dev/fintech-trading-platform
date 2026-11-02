@@ -15,7 +15,8 @@ from .grpc_client import ServiceIntegrationClient
 from .reconcile import OrderStateReconciler
 from .routes import router
 
-settings = OrderSettings()
+# pydantic-settings fills required fields from the environment, which pyright cannot see.
+settings = OrderSettings()  # pyright: ignore[reportCallIssue]
 configure_logging(settings.log_level)
 engine = create_database_engine(settings)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)

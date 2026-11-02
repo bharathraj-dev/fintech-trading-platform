@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import case, func, select
 
-from database.models import LedgerEntry, WalletReservation
+from database.models import LedgerEntry, MarketState, Position, WalletReservation
 
 
 def _register(client):
@@ -51,7 +51,7 @@ def _available(wallet, headers, asset="USD"):
     return balances[asset]
 
 
-def test_registration_deposit_and_withdrawal_are_reflected_in_dashboard(services):
+def test_registration_deposit_and_withdrawal_are_reflected_in_dashboard(services, service_apps):
     auth = services["auth-service"]
     wallet = services["wallet-service"]
     ledger = services["ledger-service"]
@@ -67,12 +67,23 @@ def test_registration_deposit_and_withdrawal_are_reflected_in_dashboard(services
     assert deposited["direction"] == "deposit"
     assert Decimal(_available(wallet, headers)["available"]) == Decimal("10000.00000000")
 
-    withdrawal = wallet.post(
-        "/api/wallet/withdrawals",
-        json={"asset": "USD", "amount": "2500.00", "idempotency_key": f"e2e_wd_{uuid4().hex}"},
-        headers=headers,
-    )
+    # The deployment default reviews every withdrawal, which moves the amount into
+    # `locked` until an operator decides. This test is about a settled withdrawal
+    # reaching the dashboard, so it raises the threshold instead of depending on the
+    # default; the review flow itself is covered in test_withdrawal_review.py.
+    wallet_app = service_apps["wallet"]
+    previous_threshold = wallet_app.state.withdrawal_approval_threshold
+    wallet_app.state.withdrawal_approval_threshold = Decimal("1000000")
+    try:
+        withdrawal = wallet.post(
+            "/api/wallet/withdrawals",
+            json={"asset": "USD", "amount": "2500.00", "idempotency_key": f"e2e_wd_{uuid4().hex}"},
+            headers=headers,
+        )
+    finally:
+        wallet_app.state.withdrawal_approval_threshold = previous_threshold
     assert withdrawal.status_code == 201, withdrawal.text
+    assert withdrawal.json()["status"] == "completed"
 
     balance = _available(wallet, headers)
     assert Decimal(balance["available"]) == Decimal("7500.00000000")
@@ -199,6 +210,53 @@ def test_kyc_gate_blocks_orders_until_verification(services, service_apps, instr
         assert approved.json()["state"] == "accepted"
     finally:
         service_apps["order"].state.require_kyc_for_trading = False
+
+
+def test_dashboard_marks_a_position_to_the_market(services, db_session, instrument_factory):
+    """The dashboard has to value a position, not just count it.
+
+    `positions` stores quantity and average_entry_price only; mark price, market value
+    and unrealized P&L have to be derived. Every other e2e case here runs on an empty
+    portfolio, so the derivation was never exercised.
+    """
+    headers, user = _register(services["auth-service"])
+    instrument_id = instrument_factory()
+    db_session.add(
+        Position(
+            user_id=UUID(user["id"]),
+            instrument_id=instrument_id,
+            quantity=Decimal("2"),
+            average_entry_price=Decimal("100"),
+            realized_pnl=Decimal("5"),
+        )
+    )
+    db_session.add(MarketState(instrument_id=instrument_id, last_price=Decimal("130")))
+    db_session.commit()
+
+    response = services["dashboard-service"].post(
+        "/graphql",
+        json={
+            "query": (
+                "{ dashboard { portfolioValue positionsCount realizedPnl unrealizedPnl }"
+                " positions { instrumentId quantity markPrice marketValue unrealizedPnl } }"
+            )
+        },
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    assert response.json().get("errors") is None, response.text
+
+    payload = response.json()["data"]
+    assert payload["dashboard"]["positionsCount"] == 1
+    assert payload["dashboard"]["portfolioValue"] == "260.00"
+    assert payload["dashboard"]["realizedPnl"] == "5.00"
+    assert payload["dashboard"]["unrealizedPnl"] == "60.00"
+
+    position = payload["positions"][0]
+    assert position["instrumentId"] == str(instrument_id)
+    assert Decimal(position["markPrice"]) == Decimal("130")
+    assert Decimal(position["marketValue"]) == Decimal("260")
+    assert Decimal(position["unrealizedPnl"]) == Decimal("60")
 
 
 def test_every_ledger_transaction_is_balanced(services, db_session):

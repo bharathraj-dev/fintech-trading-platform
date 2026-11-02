@@ -45,7 +45,12 @@ def normalize_asset(asset: str) -> str:
 def validate_amount(amount: Decimal, maximum: Decimal | None = None) -> Decimal:
     if not amount.is_finite() or amount <= ZERO:
         raise WalletError("INVALID_AMOUNT", "Amount must be a positive finite decimal")
-    if amount.as_tuple().exponent < MAX_SCALE_EXPONENT:
+    # The is_finite() check above makes this an int; typeshed still types the exponent as
+    # int | Literal['n', 'N', 'F'], so narrow it instead of comparing the union.
+    exponent = amount.as_tuple().exponent
+    if not isinstance(exponent, int):
+        raise WalletError("INVALID_AMOUNT", "Amount must be a positive finite decimal")
+    if exponent < MAX_SCALE_EXPONENT:
         raise WalletError("INVALID_AMOUNT", "Amount supports at most 8 decimal places")
     if maximum is not None and amount > maximum:
         raise WalletError("AMOUNT_LIMIT_EXCEEDED", f"Amount exceeds the configured limit of {maximum}")
@@ -594,6 +599,8 @@ def review_withdrawal(
     )
 
     account = session.get(WalletAccount, funding.wallet_account_id)
+    if account is None:
+        raise WalletError("ACCOUNT_NOT_FOUND", "Funding wallet account record is missing")
     response = _operation_response(funding, account, row.available, row.locked, False, funding.correlation_id)
     # Keep the idempotent replay honest: a client retrying its original request must
     # see the decision, not the pending snapshot it was answered with.

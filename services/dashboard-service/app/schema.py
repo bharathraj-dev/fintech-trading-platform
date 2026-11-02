@@ -1,4 +1,10 @@
-from decimal import Decimal
+# pyright: reportCallIssue=false
+# graphene populates ObjectType instances from the fields declared on the class, so
+# "PositionType(quantity=...)" is how every graphene resolver builds a result. Those
+# arguments are not parameters of __init__ (which graphene inherits from object), so
+# every one of these calls is a false positive rather than a real signature mismatch.
+
+from decimal import ROUND_HALF_EVEN, Decimal
 from uuid import UUID
 import graphene
 from sqlalchemy import desc, select
@@ -13,6 +19,32 @@ from database.models import (
     Position,
     WalletAccount,
 )
+
+SCALE = Decimal("0.00000001")
+
+
+def _mark_price(session: Session, position: Position) -> Decimal:
+    """The last traded price for the position's instrument.
+
+    `positions` stores quantity and average_entry_price only, so a valuation has to
+    come from the market state. Cost basis is the fallback when the instrument has
+    never traded, which reports no P&L instead of inventing a mark.
+    """
+    state = session.scalar(
+        select(MarketState).where(MarketState.instrument_id == position.instrument_id)
+    )
+    if state is not None:
+        return state.last_price
+    return position.average_entry_price
+
+
+def _valuation(position: Position, mark_price: Decimal) -> tuple[Decimal, Decimal]:
+    """Market value and unrealized P&L, matching portfolio-service's formula."""
+    market_value = (position.quantity * mark_price).quantize(SCALE, rounding=ROUND_HALF_EVEN)
+    unrealized = ((mark_price - position.average_entry_price) * position.quantity).quantize(
+        SCALE, rounding=ROUND_HALF_EVEN
+    )
+    return market_value, unrealized
 
 
 class PositionType(graphene.ObjectType):
@@ -103,9 +135,10 @@ class Query(graphene.ObjectType):
             )
             pos_count = len(positions)
             for p in positions:
-                unrealized += p.unrealized_pnl
+                market_value, unrealized_pnl = _valuation(p, _mark_price(session, p))
+                unrealized += unrealized_pnl
                 realized += p.realized_pnl
-                portfolio_val += p.market_value
+                portfolio_val += market_value
 
         return DashboardMetrics(
             portfolio_value=f"{portfolio_val:.2f}",
@@ -135,16 +168,18 @@ class Query(graphene.ObjectType):
         result = []
         for p in positions:
             inst = session.get(Instrument, p.instrument_id)
+            mark = _mark_price(session, p)
+            market_value, unrealized = _valuation(p, mark)
             result.append(
                 PositionType(
                     instrument_id=str(p.instrument_id),
                     symbol=inst.symbol if inst else "UNKNOWN",
                     quantity=str(p.quantity),
                     average_entry_price=str(p.average_entry_price),
-                    mark_price=str(p.mark_price),
-                    market_value=str(p.market_value),
+                    mark_price=str(mark),
+                    market_value=str(market_value),
                     realized_pnl=str(p.realized_pnl),
-                    unrealized_pnl=str(p.unrealized_pnl),
+                    unrealized_pnl=str(unrealized),
                 )
             )
         return result

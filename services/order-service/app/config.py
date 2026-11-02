@@ -8,7 +8,8 @@ class OrderSettings(ServiceSettings):
     matching_grpc_target: str = Field(default="matching-engine:50053")
     portfolio_grpc_target: str = Field(default="portfolio-service:50054")
     wallet_service_url: str = Field(default="http://wallet-service:8000")
-    order_service_token: SecretStr = Field(default=SecretStr("local_dev_order_wallet_token_change_me"))
+    # This service always configures the token, so narrowing the Optional base field is intended.
+    order_service_token: SecretStr = Field(default=SecretStr("local_dev_order_wallet_token_change_me"))  # pyright: ignore[reportIncompatibleVariableOverride]
     enable_risk_check: bool = Field(default=True)
     enable_matching_engine: bool = Field(default=True)
     # The engine expires and rejects orders on its own; this pass copies those terminal

@@ -17,7 +17,6 @@ from database.models import (
     IdempotencyKey,
     RiskDecision,
     RiskPolicy,
-    User,
     WalletAccount,
 )
 from database.session import create_database_engine
@@ -25,9 +24,11 @@ pytest.importorskip("generated.risk_pb2", reason="run `make gen-proto` first")
 from generated import market_pb2, matching_pb2, risk_pb2, risk_pb2_grpc
 
 
-@pytest.mark.skipif(os.getenv("RUN_RISK_GRPC_INTEGRATION") != "1", reason="requires the Compose integration stack")
+@pytest.mark.skipif(os.getenv("RUN_RISK_GRPC_INTEGRATION") != "1", reason="requires the running Compose stack")
 def test_grpc_risk_check_uses_auth_wallet_policy_and_idempotency():
-    channel = grpc.insecure_channel("127.0.0.1:50051")
+    # Runs inside the Compose network, where the service answers on its own name; no
+    # gRPC port is published to the host.
+    channel = grpc.insecure_channel("risk-service:50051")
     grpc.channel_ready_future(channel).result(timeout=5)
     stub = risk_pb2_grpc.RiskServiceStub(channel)
 
@@ -157,6 +158,7 @@ def test_grpc_risk_check_uses_auth_wallet_policy_and_idempotency():
 
         with Session(engine) as session, session.begin():
             balance = session.get(Balance, wallet_account_id)
+            assert balance is not None
             balance.available = Decimal("49.9999")
 
         insufficient_funds = risk_pb2.RiskCheckRequest.FromString(request.SerializeToString())
@@ -179,9 +181,11 @@ def test_grpc_risk_check_uses_auth_wallet_policy_and_idempotency():
             assert decision is not None
     finally:
         # Runs against the shared dev database, so every row this test created has to go.
-        # The `User` is created through the auth API and is not cascade-owned by anything
-        # here; leaving it behind is what used to accumulate `risk_*` accounts and `RT*`
-        # instruments that then showed up as empty rows on the live market board.
+        # The `User` is the exception: it is registered through the auth API, and
+        # `audit_events` is append-only by trigger (trg_audit_events_append_only) while its
+        # foreign key to `users` is NO ACTION. The user therefore cannot be deleted once it
+        # has authenticated, so the row stays; everything that used to show up on the live
+        # market board (`risk_*` accounts and `RT*` instruments) is still removed here.
         with engine.begin() as connection:
             connection.execute(delete(RiskDecision).where(RiskDecision.user_id == user_id))
             connection.execute(delete(IdempotencyKey).where(IdempotencyKey.user_id == user_id))
@@ -189,6 +193,5 @@ def test_grpc_risk_check_uses_auth_wallet_policy_and_idempotency():
             connection.execute(delete(AuthSession).where(AuthSession.user_id == user_id))
             connection.execute(delete(WalletAccount).where(WalletAccount.user_id == user_id))
             connection.execute(delete(Instrument).where(Instrument.id == instrument_id))
-            connection.execute(delete(User).where(User.id == user_id))
         engine.dispose()
         channel.close()

@@ -42,7 +42,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.14"
           cache: pip
           cache-dependency-path: requirements-dev.txt
 
@@ -58,6 +58,9 @@ jobs:
       - name: Apply migrations
         working-directory: database
         run: PYTHONPATH=.. alembic -c alembic.ini upgrade head
+
+      - name: Database schema suite
+        run: make test-database
 
       - name: Unit and integration suites
         run: make test-unit test-integration
@@ -89,8 +92,14 @@ jobs:
 
       - run: npm ci
 
+      - name: Unit tests
+        run: npm test
+
       - name: Typecheck
         run: npx tsc --noEmit
+
+      - name: Lint
+        run: npm run lint
 
       - name: Build
         run: npm run build

@@ -10,7 +10,8 @@ from database.session import create_database_engine
 from .config import WalletSettings
 from .routes import router
 
-settings = WalletSettings()
+# pydantic-settings fills required fields from the environment, which pyright cannot see.
+settings = WalletSettings()  # pyright: ignore[reportCallIssue]
 configure_logging(settings.log_level)
 engine = create_database_engine(settings)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)

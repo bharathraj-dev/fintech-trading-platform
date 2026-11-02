@@ -51,7 +51,8 @@ def register(payload: RegistrationRequest, request: Request, session: Session = 
     token, expires_at = token_manager.issue(user.id, session_id)
     session.add(AuthSession(id=session_id, user_id=user.id, issued_at=datetime.now(timezone.utc), expires_at=expires_at))
     session.commit()
-    return TokenResponse(access_token=token, expires_at=expires_at, user=user)
+    # UserResponse declares from_attributes, so pydantic validates the ORM row into it.
+    return TokenResponse(access_token=token, expires_at=expires_at, user=user)  # pyright: ignore[reportArgumentType]
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -68,7 +69,8 @@ def login(payload: LoginRequest, request: Request, session: Session = Depends(ge
     session.add(AuthSession(id=session_id, user_id=user.id, issued_at=datetime.now(timezone.utc), expires_at=expires_at))
     session.add(AuditEvent(id=uuid4(), event_type="login_success", actor_user_id=user.id, resource_type="user", resource_id=str(user.id), result="success"))
     session.commit()
-    return TokenResponse(access_token=token, expires_at=expires_at, user=user)
+    # UserResponse declares from_attributes, so pydantic validates the ORM row into it.
+    return TokenResponse(access_token=token, expires_at=expires_at, user=user)  # pyright: ignore[reportArgumentType]
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)

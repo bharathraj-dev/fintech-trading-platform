@@ -1,5 +1,5 @@
 .PHONY: help up down restart rebuild logs ps migrate gen-proto seed-history lint test test-unit test-integration \
-        test-e2e test-security test-services test-database test-frontend build-frontend admin clean verify
+        test-e2e test-security test-services test-database test-integration-stack test-frontend build-frontend admin clean verify
 
 PYTHON ?= python3
 PYTEST ?= $(PYTHON) -m pytest
@@ -29,6 +29,7 @@ help:
 	@echo "  make test-services     - Per-service suites (wallet, risk, matching, ...)"
 	@echo "  make test-database     - Migration and schema tests against DATABASE_URL"
 	@echo "  make test-e2e          - End-to-end flows (skips when the stack is unavailable)"
+	@echo "  make test-integration-stack - gRPC/REST/WebSocket contracts inside the running stack"
 	@echo "  make test-security     - Authorization, idempotency, and double-spend checks"
 	@echo "  make lint              - Ruff static analysis"
 	@echo "  make verify            - Lint, backend suites and frontend tests before merging"
@@ -72,10 +73,14 @@ endif
 	docker compose exec -T postgres psql -U $${POSTGRES_USER:-fintech_app} -d $${POSTGRES_DB:-fintech} \
 		-c "UPDATE users SET role = 'admin' WHERE lower(email) = lower('$(EMAIL)');"
 
+# --pyi_out emits stubs for the message classes protoc builds dynamically at import
+# time; without them every `matching_pb2.X(...)` is an error for a type checker.
+# grpcio-tools already ships the flag, so this adds no dependency.
 gen-proto:
 	@mkdir -p generated
 	$(PYTHON) -m grpc_tools.protoc -I proto \
 		--python_out=generated \
+		--pyi_out=generated \
 		--grpc_python_out=generated \
 		proto/market.proto proto/matching.proto proto/risk.proto proto/portfolio.proto
 	@touch generated/__init__.py
@@ -108,6 +113,22 @@ test-integration:
 test-e2e:
 	PYTHONPATH=$(SERVICE_PATH) $(PYTEST) tests/e2e
 
+# The cross-service contract suites: REST, gRPC and WebSocket against the running
+# stack. Each one runs inside its own service container, which already carries the
+# tests, pytest and the generated stubs. It has to: no service port is published to
+# the host, so these tests address the other services by Compose DNS name.
+test-integration-stack:
+	docker compose exec -T -e RUN_MARKET_INTEGRATION=1 market-service \
+		python -m pytest /app/tests/test_market_integration.py -q
+	docker compose exec -T -e RUN_MATCHING_INTEGRATION=1 matching-engine \
+		python -m pytest /app/tests/test_matching_integration.py -q
+	docker compose exec -T -e RUN_RISK_GRPC_INTEGRATION=1 risk-service \
+		python -m pytest /app/tests/test_grpc_integration.py -q
+	docker compose exec -T -e RUN_PORTFOLIO_INTEGRATION=1 portfolio-service \
+		python -m pytest /app/tests/test_portfolio_integration.py -q
+	docker compose exec -T -e RUN_TICKER_INTEGRATION=1 ticker-service \
+		python -m pytest /app/tests/test_ticker_integration.py -q
+
 test-security:
 	PYTHONPATH=$(SERVICE_PATH) $(PYTEST) tests/security
 
@@ -139,15 +160,18 @@ lint:
 build-frontend:
 	cd frontend && npm ci && npm run build
 
-# `next lint` is deliberately absent: the repo ships no ESLint config, and Next 15
-# prompts interactively to create one, which hangs in CI. Tests plus typecheck are
-# what actually gate a merge.
+# The ESLint config is frontend/.eslintrc.json, which `next lint` reads as a legacy
+# config. eslint-config-next is pinned to 15.x to match next: the 16.x package exports
+# a flat config array, and feeding that to `next lint` fails with "Converting circular
+# structure to JSON" instead of reporting a lint result.
 test-frontend:
-	cd frontend && npm run test --if-present && npm run typecheck --if-present
+	cd frontend && npm run test --if-present && npm run typecheck --if-present && npm run lint --if-present
 
 # The single gate a branch must pass before it is merged. Each target stays callable
-# on its own so a developer can run only the part they touched.
-verify: lint test test-frontend
+# on its own so a developer can run only the part they touched. `test-database` is in
+# here because the migration and schema assertions are the only cover the Alembic
+# revisions get, and no other target runs them.
+verify: lint test test-database test-frontend
 
 clean:
 	find . -type d -name "__pycache__" -prune -exec rm -rf {} +

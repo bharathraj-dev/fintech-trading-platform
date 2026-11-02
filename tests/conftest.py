@@ -105,8 +105,10 @@ def apps(migrated_database, token_manager):
 
     # The dashboard resolves its session factory and token manager from module globals.
     dashboard = loaded["dashboard-service"]
-    dashboard.SessionLocal = SessionFactory
-    dashboard.token_manager = token_manager
+    # setattr keeps the module-attribute assignment legal: the dashboard resolves these
+    # two names as globals, and pyright cannot see attributes added to a ModuleType.
+    setattr(dashboard, "SessionLocal", SessionFactory)
+    setattr(dashboard, "token_manager", token_manager)
 
     return {name: module.app for name, module in loaded.items()}
 

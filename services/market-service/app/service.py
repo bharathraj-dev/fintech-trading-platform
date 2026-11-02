@@ -189,7 +189,7 @@ class MarketRuntime:
         try:
             while True:
                 entries = self.redis.xrevrange(stream_key, count=1)
-                last_sequence = int(entries[0][0].split("-")[0]) if entries else 0
+                last_sequence = int(entries[0][0].split("-")[0]) if entries else 0  # pyright: ignore[reportIndexIssue]  # sync Redis; stub types xrevrange as Awaitable | Any
                 with self.session_factory() as session:
                     pending = session.scalars(
                         select(MarketTick)

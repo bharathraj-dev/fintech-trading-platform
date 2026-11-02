@@ -28,9 +28,11 @@ pytest.importorskip("generated.matching_pb2", reason="run `make gen-proto` first
 from generated import matching_pb2, matching_pb2_grpc
 
 
-@pytest.mark.skipif(os.getenv("RUN_MATCHING_INTEGRATION") != "1", reason="requires the Phase 3E Compose stack")
+@pytest.mark.skipif(os.getenv("RUN_MATCHING_INTEGRATION") != "1", reason="requires the running Compose stack")
 def test_matching_partial_fill_replay_cancel_and_fok():
-    channel = grpc.insecure_channel("127.0.0.1:50053")
+    # Runs inside the Compose network, where the engine answers on its service name;
+    # no gRPC port is published to the host.
+    channel = grpc.insecure_channel("matching-engine:50053")
     grpc.channel_ready_future(channel).result(timeout=5)
     stub = matching_pb2_grpc.MatchingServiceStub(channel)
     service_metadata = (("x-internal-service-token", os.environ["ORDER_SERVICE_TOKEN"]),)
@@ -150,8 +152,10 @@ def test_matching_partial_fill_replay_cancel_and_fok():
         assert len(blocked.status.fills) == 0
         with Session(engine) as session:
             assert session.scalar(select(func.count()).select_from(Execution).where(Execution.order_id == self_trade_order_id)) == 0
-            assert session.get(MatchingOrder, maker_order_id).state == "accepted"
-            assert session.get(MatchingOrder, maker_order_id).remaining_quantity == Decimal("1.00000000")
+            maker_order = session.get(MatchingOrder, maker_order_id)
+            assert maker_order is not None
+            assert maker_order.state == "accepted"
+            assert maker_order.remaining_quantity == Decimal("1.00000000")
         assert (
             stub.GetOrder(
                 matching_pb2.GetOrderRequest(order_id=str(second_maker_order_id), account_id=str(user_id)),
@@ -228,7 +232,9 @@ def test_matching_partial_fill_replay_cancel_and_fok():
             ).all()
             assert execution_count == 0
             assert len(replay_events) >= 3
-            assert session.get(MatchingOrder, second_maker_order_id).state == "cancelled"
+            second_maker = session.get(MatchingOrder, second_maker_order_id)
+            assert second_maker is not None
+            assert second_maker.state == "cancelled"
 
         day_order = matching_pb2.OrderRequest(
             order_id=str(day_order_id),
@@ -248,6 +254,7 @@ def test_matching_partial_fill_replay_cancel_and_fok():
         assert day_response.status.state == matching_pb2.ORDER_STATE_ACCEPTED
         with Session(engine) as session, session.begin():
             persisted_day = session.get(MatchingOrder, day_order_id)
+            assert persisted_day is not None
             persisted_day.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
         for _ in range(30):
             expired = stub.GetOrder(

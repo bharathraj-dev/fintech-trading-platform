@@ -38,6 +38,18 @@ def _amount(value: Decimal, rounding=ROUND_HALF_EVEN) -> Decimal:
         raise WalletError("INVALID_AMOUNT", "Financial value exceeds NUMERIC(24,8) precision") from error
 
 
+def _buy_price(reservation: WalletReservation) -> Decimal:
+    """The price protection a buy reservation was created with.
+
+    ck_wallet_reservations_price requires a positive reservation_price for buys and NULL
+    for sells, so a miss here means the row was written outside the constraint.
+    """
+    price = reservation.reservation_price
+    if price is None:
+        raise WalletError("INVALID_RESERVATION", "Buy reservation has no price protection")
+    return price
+
+
 def _lock(session: Session, *keys: str) -> None:
     for key in sorted(keys):
         session.execute(
@@ -328,14 +340,14 @@ def consume_order_reservation(
         raise WalletError("RESERVATION_CLOSED", "Order reservation is no longer consumable")
     if reservation.remaining_quantity is None or executed_quantity > reservation.remaining_quantity:
         raise WalletError("OVERFILL", "Execution quantity exceeds remaining reserved quantity")
-    if reservation.side == "buy" and execution_price > reservation.reservation_price:
+    if reservation.side == "buy" and execution_price > _buy_price(reservation):
         raise WalletError("PRICE_PROTECTION_BREACH", "BUY execution exceeds its reserved price protection")
 
     if reservation.side == "buy":
         consumed_amount = (
             reservation.remaining_amount
             if executed_quantity == reservation.remaining_quantity
-            else _amount(executed_quantity * reservation.reservation_price, ROUND_CEILING)
+            else _amount(executed_quantity * _buy_price(reservation), ROUND_CEILING)
         )
         settled_quote_amount = _amount(executed_quantity * execution_price, ROUND_HALF_EVEN)
         if settled_quote_amount > consumed_amount:
@@ -504,6 +516,10 @@ def release_order_reservation(
     if existing_key is not None:
         if existing_key.request_hash != request_hash:
             raise WalletError("IDEMPOTENCY_CONFLICT", "Release key was reused for a different reservation")
+        # This function writes the body in the same transaction, so a NULL means the row
+        # came from somewhere else. Returning it would answer a replay with HTTP 200 null.
+        if existing_key.response_body is None:
+            raise WalletError("IDEMPOTENCY_CONFLICT", "Release key has no stored response")
         return existing_key.response_body
 
     reservation = session.scalar(
@@ -553,6 +569,8 @@ def release_order_reservation(
         reservation.updated_at = datetime.now(timezone.utc)
 
     account = session.get(WalletAccount, reservation.wallet_account_id)
+    if account is None:
+        raise WalletError("ACCOUNT_NOT_FOUND", "Reservation wallet account record is missing")
     response = {
         "reservation_id": str(reservation.id),
         "account_id": str(user_id),
@@ -585,6 +603,8 @@ def _consumption_payload(
     replayed: bool,
 ) -> dict:
     source = session.get(WalletAccount, reservation.wallet_account_id)
+    if source is None:
+        raise WalletError("ACCOUNT_NOT_FOUND", "Reservation wallet account record is missing")
     destination_asset = reservation.base_asset if reservation.side == "buy" else reservation.quote_asset
     destination = session.scalar(
         select(WalletAccount).where(
@@ -592,7 +612,9 @@ def _consumption_payload(
             WalletAccount.asset == destination_asset,
         )
     )
-    accounts = [source] if destination is None or destination.id == source.id else [source, destination]
+    accounts = [source]
+    if destination is not None and destination.id != source.id:
+        accounts.append(destination)
     return {
         "reservation_id": str(reservation.id),
         "execution_id": str(consumption.execution_id),

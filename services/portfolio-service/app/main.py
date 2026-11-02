@@ -20,7 +20,8 @@ logger = logging.getLogger(__name__)
 
 
 def serve() -> None:
-    settings = PortfolioSettings()
+    # pydantic-settings fills required fields from the environment, which pyright cannot see.
+    settings = PortfolioSettings()  # pyright: ignore[reportCallIssue]
     configure_logging(settings.log_level)
     engine = create_database_engine(DatabaseSettings(database_url=settings.database_url))
     session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)

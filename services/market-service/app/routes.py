@@ -135,6 +135,6 @@ def get_candles(
         query = query.where(MarketCandle.open_time >= from_time.astimezone(timezone.utc))
     if to_time:
         query = query.where(MarketCandle.open_time <= to_time.astimezone(timezone.utc))
-    candles = session.scalars(query.order_by(MarketCandle.open_time.desc()).limit(limit)).all()
+    candles = list(session.scalars(query.order_by(MarketCandle.open_time.desc()).limit(limit)).all())
     candles.reverse()
     return [MarketCandleResponse.model_validate(candle_payload(candle, instrument.symbol)) for candle in candles]

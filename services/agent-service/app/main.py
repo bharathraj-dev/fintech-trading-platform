@@ -21,7 +21,8 @@ from .engine import build_answer, classify
 from .llm import build_context_block, complete
 from .tools import account_snapshot, instrument_catalogue, instrument_stats, resolve_instrument
 
-settings = AgentSettings()
+# pydantic-settings fills required fields from the environment, which pyright cannot see.
+settings = AgentSettings()  # pyright: ignore[reportCallIssue]
 configure_logging(settings.log_level)
 logger = logging.getLogger(__name__)
 

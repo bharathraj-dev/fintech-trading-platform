@@ -15,7 +15,8 @@ from .risk_service import RiskServiceServicer
 
 
 def serve() -> None:
-    settings = RiskServiceSettings()
+    # pydantic-settings fills required fields from the environment, which pyright cannot see.
+    settings = RiskServiceSettings()  # pyright: ignore[reportCallIssue]
     configure_logging(settings.log_level)
     engine = create_database_engine(DatabaseSettings())
     session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)

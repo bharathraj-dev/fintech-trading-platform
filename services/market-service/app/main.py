@@ -62,7 +62,8 @@ def create_app(runtime: MarketRuntime, session_factory: sessionmaker, redis_clie
 
 
 def serve() -> None:
-    settings = MarketSettings()
+    # pydantic-settings fills required fields from the environment, which pyright cannot see.
+    settings = MarketSettings()  # pyright: ignore[reportCallIssue]
     configure_logging(settings.log_level)
     engine = create_database_engine(DatabaseSettings())
     session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
