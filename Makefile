@@ -1,5 +1,6 @@
 .PHONY: help up down restart rebuild logs ps migrate gen-proto seed-history lint test test-unit test-integration \
-        test-e2e test-security test-services test-database test-integration-stack test-frontend build-frontend admin clean verify
+        test-e2e test-security test-services test-database test-integration-stack test-frontend build-frontend coverage \
+        load-test admin clean verify
 
 PYTHON ?= python3
 PYTEST ?= $(PYTHON) -m pytest
@@ -26,11 +27,13 @@ help:
 	@echo "  make test              - Run every suite that does not need the running stack"
 	@echo "  make test-unit         - Unit tests only"
 	@echo "  make test-integration  - Integration tests only"
-	@echo "  make test-services     - Per-service suites (wallet, risk, matching, ...)"
+	@echo "  make test-services    - Per-service suites (wallet, risk, matching, ...)"
 	@echo "  make test-database     - Migration and schema tests against DATABASE_URL"
 	@echo "  make test-e2e          - End-to-end flows (skips when the stack is unavailable)"
 	@echo "  make test-integration-stack - gRPC/REST/WebSocket contracts inside the running stack"
 	@echo "  make test-security     - Authorization, idempotency, and double-spend checks"
+	@echo "  make coverage          - Statement coverage for the in-process suites + XML report"
+	@echo "  make load-test         - Concurrent load against the running edge (CLIENTS=, SECONDS=)"
 	@echo "  make lint              - Ruff static analysis"
 	@echo "  make verify            - Lint, backend suites and frontend tests before merging"
 	@echo "  make build-frontend    - Build the Next.js production bundle"
@@ -132,6 +135,23 @@ test-integration-stack:
 test-security:
 	PYTHONPATH=$(SERVICE_PATH) $(PYTEST) tests/security
 
+# Statement coverage for the suites that share one process. The per-service suites each
+# run in their own process with their own top-level `app` package, so merging them into
+# one figure would sum import-time artefacts rather than measure anything twice. The floor
+# is the measured baseline of this suite: a ratchet against regression, not a target.
+coverage:
+	PYTHONPATH=$(SERVICE_PATH) $(PYTEST) tests/unit tests/integration tests/security \
+		--cov=services --cov=database --cov=simulator \
+		--cov-report=term-missing \
+		--cov-report=xml:coverage.xml \
+		--cov-fail-under=50
+
+# Concurrent load against the running edge. Deliberately not part of `verify`: it needs
+# the stack, a logged-in user, and a quiet machine before the numbers mean anything.
+load-test:
+	$(PYTHON) scripts/load_test.py --clients $(or $(CLIENTS),20) --seconds $(or $(SECONDS),30) \
+		$(if $(TOKEN),--token $(TOKEN),)
+
 test-services:
 	PYTHONPATH=$(SERVICE_PATH):simulator $(PYTEST) simulator/tests
 	PYTHONPATH=$(SERVICE_PATH):services/auth-service $(PYTEST) services/auth-service/tests
@@ -155,7 +175,7 @@ test-database:
 	DATABASE_TEST_URL=$(DATABASE_URL) PYTHONPATH=$(SERVICE_PATH) $(PYTEST) database/tests
 
 lint:
-	ruff check services database simulator tests conftest.py
+	ruff check services database simulator tests scripts conftest.py
 
 build-frontend:
 	cd frontend && npm ci && npm run build

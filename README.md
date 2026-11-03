@@ -120,6 +120,15 @@ make test-integration
 make test-services     # all 12 per-service suites
 make test-security     # authorization, idempotency, double-spend
 make test-e2e          # full funding -> order lifecycle
+make test-database     # Alembic revisions and schema constraints
+make coverage          # in-process suites with a statement-coverage floor
+
+# Cross-service contracts: these address services by Compose DNS name, so they run
+# inside the stack's own containers rather than on the host.
+make test-integration-stack
+
+# Concurrent load against the edge (needs the stack up; not part of `make verify`)
+make load-test CLIENTS=50 SECONDS=30
 ```
 
 Suite-level tests need a migrated PostgreSQL reachable via `DATABASE_URL`:

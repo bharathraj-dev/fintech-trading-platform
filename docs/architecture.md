@@ -100,9 +100,9 @@ Two deliberate choices worth keeping:
 1. **Route templates, not raw URLs, are the `path` label.** FastAPI records the matched route (for example `/api/orders/{order_id}`) in `request.scope["route"]`. Using the raw path would create one series per order ID and melt Prometheus.
 2. **`/metrics` is excluded from its own counters**, so scrape traffic never shows up as user load.
 
-The gRPC-only services (`risk-service`, `matching-engine`, `portfolio-service`) serve no HTTP surface and are therefore covered by Compose health checks rather than scraped. Adding metrics to them means adding a `grpc` interceptor and exposing an HTTP listener for Prometheus — a deliberate follow-up, not an oversight.
+The gRPC-only services (`risk-service`, `matching-engine`, `portfolio-service`) serve no FastAPI surface, so they publish the same counters from a stdlib HTTP listener on `METRICS_PORT` (9100) and count RPCs through a server interceptor (`services/common/grpc_metrics.py`). That listener is reachable only over the `metrics_private` network, which contains Prometheus and those three services — the monitoring stack is deliberately not a member of `data_private` just to read counters. Health-probe RPCs are excluded from the counters so a 10s probe cannot masquerade as traffic, and `GrpcErrorRateHigh` alerts on the non-OK share per method.
 
-`infrastructure/monitoring/` holds the Prometheus scrape config, three alert rules (`ServiceDown`, `HighErrorRate`, `SlowRequests`), and Grafana provisioning with a `Northstar Overview` dashboard. Grafana is published on `127.0.0.1:3001`; Prometheus on `127.0.0.1:9090`.
+`infrastructure/monitoring/` holds the Prometheus scrape config, four alert rules (`ServiceDown`, `HighErrorRate`, `SlowRequests`, `GrpcErrorRateHigh`), and Grafana provisioning with a `Northstar Overview` dashboard. Grafana is published on `127.0.0.1:3001`; Prometheus on `127.0.0.1:9090`.
 
 ## Self-Trade Prevention
 

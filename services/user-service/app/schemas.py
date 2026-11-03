@@ -34,6 +34,26 @@ class ProfileUpdateRequest(BaseModel):
         return trimmed or None
 
 
+class PasswordChangeRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=12, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def validate_password(cls, value: str) -> str:
+        if (
+            value.strip() != value
+            or not any(character.isupper() for character in value)
+            or not any(character.islower() for character in value)
+            or not any(character.isdigit() for character in value)
+        ):
+            raise ValueError(
+                "new_password must include upper, lower, and numeric characters and no surrounding whitespace"
+            )
+        return value
+
+
+
 class AuditEventResponse(BaseModel):
     id: UUID
     event_type: str

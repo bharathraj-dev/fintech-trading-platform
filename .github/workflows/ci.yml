@@ -62,14 +62,19 @@ jobs:
       - name: Database schema suite
         run: make test-database
 
-      - name: Unit and integration suites
-        run: make test-unit test-integration
+      - name: Unit, integration and security suites
+        run: make coverage
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage
+          path: coverage.xml
+          if-no-files-found: warn
 
       - name: Per-service suites
         run: make test-services
-
-      - name: Security suite
-        run: make test-security
 
       - name: End-to-end suite
         run: make test-e2e
@@ -103,3 +108,50 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  # The contract suites address services by Compose DNS name, so they cannot run in the
+  # python job: there is no network where both the test process and the services exist.
+  # This job builds the images and runs them where they actually live. It is last because
+  # a 17-image build is expensive, and pointless if a unit test already failed.
+  stack:
+    name: Compose contract suites
+    runs-on: ubuntu-latest
+    needs: python
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and start the stack
+        run: docker compose up -d --build
+
+      - name: Wait for the services the suites call
+        run: |
+          wait_for_health() {
+            for attempt in $(seq 1 60); do
+              if [ "$(docker compose ps --format '{{.Health}}' "$1")" = "healthy" ]; then
+                echo "$1 healthy after ${attempt} checks"
+                return 0
+              fi
+              sleep 5
+            done
+            echo "$1 never became healthy" >&2
+            docker compose ps
+            return 1
+          }
+          wait_for_health market-service
+          wait_for_health matching-engine
+          wait_for_health risk-service
+          wait_for_health portfolio-service
+          wait_for_health ticker-service
+          wait_for_health wallet-service
+
+      - name: Contract suites
+        run: make test-integration-stack
+
+      - name: Container logs
+        if: failure()
+        run: docker compose logs --tail=200
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v

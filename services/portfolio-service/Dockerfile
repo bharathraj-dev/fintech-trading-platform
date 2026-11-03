@@ -20,5 +20,5 @@ RUN mkdir -p /app/generated && python -m grpc_tools.protoc \
 RUN useradd --create-home --uid 10001 appuser && chown -R appuser:appuser /app
 USER appuser
 
-EXPOSE 50054
+EXPOSE 50054 9100
 CMD ["python", "-m", "app.main"]

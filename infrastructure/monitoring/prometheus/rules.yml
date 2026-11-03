@@ -38,3 +38,18 @@ groups:
           severity: warning
         annotations:
           summary: "{{ $labels.service }} {{ $labels.path }} p95 above 500ms"
+
+      # The same error-rate rule for the gRPC-only services. A refused order is a normal
+      # answer, but a rising share of PERMISSION_DENIED or UNAVAILABLE on one method is not.
+      - alert: GrpcErrorRateHigh
+        expr: |
+          sum by (service, method) (rate(grpc_requests_total{status!="OK"}[5m]))
+            /
+          sum by (service, method) (rate(grpc_requests_total[5m]))
+            > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} {{ $labels.method }} is failing above 5%"
+          description: "Sustained non-OK gRPC status on {{ $labels.method }}."

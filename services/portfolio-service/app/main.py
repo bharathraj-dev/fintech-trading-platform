@@ -7,6 +7,7 @@ from grpc_health.v1 import health, health_pb2, health_pb2_grpc
 from sqlalchemy.orm import sessionmaker
 
 from common.crypto import TokenVerifier
+from common.grpc_metrics import install_grpc_metrics
 from common.logging import configure_logging
 from database.config import DatabaseSettings
 from database.session import create_database_engine
@@ -34,7 +35,10 @@ def serve() -> None:
         market_data_max_age_seconds=settings.market_data_max_age_seconds,
     )
 
-    server = grpc.server(ThreadPoolExecutor(max_workers=16))
+    # gRPC-only service: the interceptor and the listener in common.grpc_metrics are the
+    # only thing that makes this process visible to Prometheus.
+    metrics = install_grpc_metrics("portfolio-service")
+    server = grpc.server(ThreadPoolExecutor(max_workers=16), interceptors=[metrics.interceptor()])
     portfolio_pb2_grpc.add_PortfolioServiceServicer_to_server(servicer, server)
     health_servicer = health.HealthServicer()
     health_pb2_grpc.add_HealthServicer_to_server(health_servicer, server)

@@ -6,6 +6,7 @@ import grpc
 from grpc_health.v1 import health, health_pb2, health_pb2_grpc
 from sqlalchemy.orm import sessionmaker
 
+from common.grpc_metrics import install_grpc_metrics
 from database.config import DatabaseSettings
 from database.session import create_database_engine
 from generated import market_pb2_grpc, matching_pb2_grpc
@@ -31,7 +32,13 @@ def serve() -> None:
         market_stub,
     )
 
-    server = grpc.server(ThreadPoolExecutor(max_workers=settings.grpc_workers))
+    # gRPC-only service: the interceptor and the listener in common.grpc_metrics are the
+    # only thing that makes this process visible to Prometheus.
+    metrics = install_grpc_metrics("matching-engine")
+    server = grpc.server(
+        ThreadPoolExecutor(max_workers=settings.grpc_workers),
+        interceptors=[metrics.interceptor()],
+    )
     matching_pb2_grpc.add_MatchingServiceServicer_to_server(servicer, server)
     health_servicer = health.HealthServicer()
     health_pb2_grpc.add_HealthServicer_to_server(health_servicer, server)

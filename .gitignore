@@ -12,6 +12,10 @@ out/
 # Frontend test coverage output
 frontend/coverage/
 
+# Backend coverage output from `make coverage`
+coverage.xml
+.coverage
+
 # Python generated files
 __pycache__/
 **/__pycache__/

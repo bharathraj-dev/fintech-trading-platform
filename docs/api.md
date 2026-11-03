@@ -417,6 +417,53 @@ Unknown/inactive instruments close the socket with code `1008`.
 
 ---
 
+## Assistant Service — `/api/agent`
+
+Reads the caller's own wallet, positions, recent fills and market history through the same
+read-only queries the dashboard uses. It never writes and never sees another user's rows.
+
+### `GET /api/agent/suggestions`
+
+Unauthenticated. Returns the starter prompts the UI shows:
+
+```json
+{ "suggestions": ["What is my balance?", "Show my recent orders"] }
+```
+
+### `POST /api/agent/chat`
+
+Requires a bearer token.
+
+```json
+{ "message": "How has AAPL performed over 15 years?" }
+```
+
+`message` is 1–2000 characters. Response:
+
+```json
+{
+  "answer": "AAPL-USD closed at 231.40 …",
+  "provider": "local-engine",
+  "intent": "instrument",
+  "tools": ["market.daily_history"],
+  "generated_at": "2026-10-27T09:14:03Z",
+  "suggestions": ["What is my balance?"]
+}
+```
+
+- `intent` is the routing decision of the deterministic engine (`balance`, `orders`,
+  `instrument`, `education`, `sizing`, …). It is reported even when a model writes the prose.
+- `provider` is the model name when an OpenAI-compatible endpoint answered, and
+  `local-engine` when no key is configured, the call failed, or the reply was rejected.
+- `tools` names the internal queries that grounded the answer, so a wrong answer can be traced
+  to a query rather than to the model.
+
+There is no streaming and no conversation memory: every request is stateless and answers on its
+own. A model is optional (`LLM_API_KEY` unset ⇒ `local-engine`), which is why the feature cannot
+be taken down by a provider outage.
+
+---
+
 ## Health
 
 Every service exposes `GET /health` on its internal port. The edge exposes `GET :8080/health`.
@@ -458,3 +505,7 @@ Suspended (`status != active`) accounts are always rejected with `403 ACCOUNT_IN
 | `RECONCILIATION_ENABLED` | portfolio | `true` | Set to `false` to run position reconciliation only on demand |
 | `ORDER_RECONCILIATION_INTERVAL_SECONDS` | order | `60` | How often engine-side order states and their leftover reservations are reconciled |
 | `ORDER_RECONCILIATION_ENABLED` | order | `true` | Set to `false` to reconcile order states only on demand |
+| `LLM_API_KEY` | agent | — | Enables the model-backed answer path; unset keeps the deterministic engine |
+| `LLM_BASE_URL` | agent | `https://api.openai.com/v1` | Any OpenAI-compatible `/chat/completions` endpoint |
+| `LLM_MODEL` | agent | `gpt-4o-mini` | Model name, reported back as `provider` |
+| `LLM_TIMEOUT_SECONDS` / `LLM_MAX_OUTPUT_TOKENS` | agent | `20` / `700` | Model call bounds before falling back to `local-engine` |

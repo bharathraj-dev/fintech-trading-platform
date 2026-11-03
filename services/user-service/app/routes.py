@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from common.auth import get_admin_user, get_authenticated_user
-from database.models import AuditEvent, User, UserKycSubmission
+from database.models import AuditEvent, User, UserCredential, UserKycSubmission
 
 from .schemas import (
     AuditEventResponse,
@@ -17,9 +17,11 @@ from .schemas import (
     KycStatusResponse,
     KycSubmissionRequest,
     KycSubmissionResponse,
+    PasswordChangeRequest,
     ProfileUpdateRequest,
     UserResponse,
 )
+from .security import hash_password, verify_password
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
@@ -119,6 +121,45 @@ def update_profile(
         ) from None
     session.refresh(record)
     return UserResponse.model_validate(record)
+
+
+@router.post("/me/password", status_code=status.HTTP_204_NO_CONTENT)
+def change_password(
+    payload: PasswordChangeRequest,
+    user: User = Depends(get_authenticated_user),
+    session: Session = Depends(get_session),
+) -> None:
+    credential = session.scalar(select(UserCredential).where(UserCredential.user_id == user.id))
+    if not credential or not verify_password(credential.password_hash, payload.current_password):
+        session.add(
+            AuditEvent(
+                id=uuid4(),
+                event_type="password_change_failure",
+                actor_user_id=user.id,
+                resource_type="user",
+                resource_id=str(user.id),
+                result="failure",
+            )
+        )
+        session.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect",
+        )
+
+    credential.password_hash = hash_password(payload.new_password)
+    session.add(
+        AuditEvent(
+            id=uuid4(),
+            event_type="password_change_success",
+            actor_user_id=user.id,
+            resource_type="user",
+            resource_id=str(user.id),
+            result="success",
+        )
+    )
+    session.commit()
+
 
 
 @router.get("/me/kyc", response_model=KycStatusResponse)
