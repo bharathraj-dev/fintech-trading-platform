@@ -1,4 +1,7 @@
-FROM nginx:1.27-alpine
+# Pinned, not floating: nginx.conf uses `resolve` in the upstream blocks, which needs
+# 1.27.3 or newer, and a silent downgrade of the 1.27 tag would make the edge refuse
+# to start.
+FROM nginx:1.27.5-alpine
 
 COPY nginx.conf /etc/nginx/nginx.conf
 

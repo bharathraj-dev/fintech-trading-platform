@@ -1,5 +1,6 @@
 services:
   kong:
+    image: ${IMAGE_REGISTRY:-northstar}/kong:${IMAGE_TAG:-local}
     build:
       context: ./gateway/kong
     environment:
@@ -14,7 +15,26 @@ services:
     networks:
       - gateway_private
 
+  # Issues and rotates the edge's development certificate before nginx starts. It runs on
+  # every `up` and does nothing while the leaf is still valid, so the ordinary start pays
+  # nothing for it; `make tls-rotate` forces a new one.
+  tls-init:
+    image: ${IMAGE_REGISTRY:-northstar}/tls-init:${IMAGE_TAG:-local}
+    build:
+      context: ./gateway/tls
+    volumes:
+      - ./gateway/tls/certs:/tls/certs
+    environment:
+      TLS_HOSTS: ${TLS_HOSTS:-localhost 127.0.0.1 ::1}
+      TLS_DAYS: ${TLS_DAYS:-90}
+      TLS_RENEW_BEFORE_DAYS: ${TLS_RENEW_BEFORE_DAYS:-14}
+      TLS_CA_DAYS: ${TLS_CA_DAYS:-3650}
+      TLS_CA_RENEW_BEFORE_DAYS: ${TLS_CA_RENEW_BEFORE_DAYS:-90}
+      FORCE_ROTATE: ${TLS_FORCE_ROTATE:-0}
+    restart: "no"
+
   nginx:
+    image: ${IMAGE_REGISTRY:-northstar}/nginx:${IMAGE_TAG:-local}
     build:
       context: ./gateway/nginx
     depends_on:
@@ -26,8 +46,16 @@ services:
         condition: service_healthy
       frontend:
         condition: service_healthy
+      tls-init:
+        condition: service_completed_successfully
     ports:
+      # Plaintext answers the health probe and redirects everything else; the console
+      # and the API are only reachable over TLS.
       - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8443:8443"
+    volumes:
+      # Read-only: the edge consumes key material, it never writes it.
+      - ./gateway/tls/certs:/etc/nginx/certs:ro
     healthcheck:
       test: [ "CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:8080/health" ]
       interval: 10s
@@ -73,6 +101,7 @@ services:
       - market_private
 
   database-migrations:
+    image: ${IMAGE_REGISTRY:-northstar}/database-migrations:${IMAGE_TAG:-local}
     build:
       context: ./database
       dockerfile: Dockerfile
@@ -94,6 +123,7 @@ services:
     restart: "no"
 
   auth-service:
+    image: ${IMAGE_REGISTRY:-northstar}/auth-service:${IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: services/auth-service/Dockerfile
@@ -106,10 +136,19 @@ services:
       JWT_PUBLIC_KEY_FILE: /keys/public.pem
       JWT_ISSUER: fintech-trading-platform
       JWT_AUDIENCE: fintech-trading-platform-client
-      # Nothing in this stack can send mail, so reset and verification links are
-      # handed back in the response instead. Local development only: it puts a live
-      # credential into the browser's network log.
-      AUTH_EXPOSE_ACTION_TOKENS: "true"
+      # Outbound mail. The local stack defaults to 'none', which is why action tokens
+      # are still handed back in the response below: a link has to reach the developer
+      # somehow, and this is the only route a stack with no provider has. Set
+      # MAIL_PROVIDER=resend plus RESEND_API_KEY in .env and flip the exposure flag to
+      # false to exercise the real path.
+      MAIL_PROVIDER: ${MAIL_PROVIDER:-none}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:-no-reply@northstar.example}
+      MAIL_FROM_NAME: ${MAIL_FROM_NAME:-Northstar Paper Trading}
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-https://localhost:8443}
+      # Local development only: it puts a live credential into the browser's network
+      # log. Any deployment that can send mail keeps this false.
+      AUTH_EXPOSE_ACTION_TOKENS: ${AUTH_EXPOSE_ACTION_TOKENS:-true}
     depends_on:
       database-migrations:
         condition: service_completed_successfully
@@ -129,6 +168,7 @@ services:
       - auth_keys:/keys:ro
 
   user-service:
+    image: ${IMAGE_REGISTRY:-northstar}/user-service:${IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: services/user-service/Dockerfile
@@ -162,6 +202,7 @@ services:
       - auth_keys:/keys:ro
 
   wallet-service:
+    image: ${IMAGE_REGISTRY:-northstar}/wallet-service:${IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: services/wallet-service/Dockerfile
@@ -199,6 +240,7 @@ services:
       - auth_keys:/keys:ro
 
   risk-service:
+    image: ${IMAGE_REGISTRY:-northstar}/risk-service:${IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: services/risk-service/Dockerfile
@@ -246,6 +288,7 @@ services:
       - auth_public_keys:/keys:ro
 
   market-service:
+    image: ${IMAGE_REGISTRY:-northstar}/market-service:${IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: services/market-service/Dockerfile
@@ -276,12 +319,16 @@ services:
       - market_private
 
   ticker-service:
+    image: ${IMAGE_REGISTRY:-northstar}/ticker-service:${IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: services/ticker-service/Dockerfile
     environment:
       REDIS_URL: redis://redis:6379/0
-      ALLOWED_ORIGINS: ${TICKER_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:8080}
+      # The browser's Origin is the TLS edge, because plaintext :8080 answers with a
+      # redirect and the socket is re-opened against :8443. :3000 stays for the console
+      # run under `npm run dev`.
+      ALLOWED_ORIGINS: ${TICKER_ALLOWED_ORIGINS:-https://localhost:8443,https://127.0.0.1:8443,http://localhost:3000}
       MAX_SUBSCRIBED_INSTRUMENTS: "20"
       REDIS_BLOCK_MS: "1000"
     depends_on:
@@ -301,6 +348,7 @@ services:
       - market_private
 
   agent-service:
+    image: ${IMAGE_REGISTRY:-northstar}/agent-service:${IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: services/agent-service/Dockerfile
@@ -336,6 +384,7 @@ services:
       - auth_keys:/keys:ro
 
   matching-engine:
+    image: ${IMAGE_REGISTRY:-northstar}/matching-engine:${IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: services/matching-engine/Dockerfile
@@ -365,6 +414,7 @@ services:
       - metrics_private
 
   portfolio-service:
+    image: ${IMAGE_REGISTRY:-northstar}/portfolio-service:${IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: services/portfolio-service/Dockerfile
@@ -410,6 +460,7 @@ services:
       - auth_public_keys:/keys:ro
 
   order-service:
+    image: ${IMAGE_REGISTRY:-northstar}/order-service:${IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: services/order-service/Dockerfile
@@ -454,6 +505,7 @@ services:
       - auth_public_keys:/keys:ro
 
   settlement-service:
+    image: ${IMAGE_REGISTRY:-northstar}/settlement-service:${IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: services/settlement-service/Dockerfile
@@ -484,6 +536,7 @@ services:
       - data_private
 
   ledger-service:
+    image: ${IMAGE_REGISTRY:-northstar}/ledger-service:${IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: services/ledger-service/Dockerfile
@@ -515,6 +568,7 @@ services:
       - auth_public_keys:/keys:ro
 
   dashboard-service:
+    image: ${IMAGE_REGISTRY:-northstar}/dashboard-service:${IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: services/dashboard-service/Dockerfile
@@ -545,13 +599,14 @@ services:
       - auth_public_keys:/keys:ro
 
   frontend:
+    image: ${IMAGE_REGISTRY:-northstar}/frontend:${IMAGE_TAG:-local}
     build:
       context: ./frontend
       args:
-        # The console is served through the edge proxy, so the API and GraphQL
-        # endpoints are same-origin and no CORS preflight is involved.
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
-        NEXT_PUBLIC_GRAPHQL_URL: ${NEXT_PUBLIC_GRAPHQL_URL:-http://localhost:8080/graphql}
+        # Empty means same-origin: the console addresses /api and /graphql on whatever
+        # scheme, host and port it was loaded from, so the TLS edge needs no rebuild.
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-}
+        NEXT_PUBLIC_GRAPHQL_URL: ${NEXT_PUBLIC_GRAPHQL_URL:-}
     expose:
       - "3000"
     healthcheck:

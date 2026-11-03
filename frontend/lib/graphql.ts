@@ -1,6 +1,7 @@
 import { getToken } from "./auth";
 
-const GRAPHQL_URL = process.env.NEXT_PUBLIC_GRAPHQL_URL || "http://127.0.0.1:8080/graphql";
+// Same-origin by default, like the REST client: the edge serves /graphql beside the UI.
+const GRAPHQL_URL = process.env.NEXT_PUBLIC_GRAPHQL_URL || "/graphql";
 
 export async function graphqlRequest<T>(
   query: string,

@@ -3,14 +3,14 @@ export type DecimalValue = string;
 export type Instrument = { instrument_id: string; symbol: string; base_asset: string; quote_asset: string; status?: string; bid_price?: DecimalValue; ask_price?: DecimalValue; spread?: DecimalValue; last_price?: DecimalValue; volume_24h?: DecimalValue; price_change_24h?: DecimalValue };
 export type Position = { instrument_id: string; symbol?: string; quantity: DecimalValue; average_entry_price: DecimalValue; mark_price: DecimalValue; market_value: DecimalValue; realized_pnl: DecimalValue; unrealized_pnl: DecimalValue };
 export type Balance = { asset: string; available: DecimalValue; locked: DecimalValue; total: DecimalValue };
-export type Order = { order_id: string; symbol?: string; instrument_id: string; side: "BUY" | "SELL" | string; type: string; quantity: DecimalValue; limit_price?: DecimalValue; executed_quantity?: DecimalValue; state: string; created_at?: string };
+export type Order = { order_id: string; symbol?: string; instrument_id: string; side: "BUY" | "SELL" | string; type: string; quantity: DecimalValue; limit_price?: DecimalValue; executed_quantity?: DecimalValue; state: string; revision?: number; replaces_order_id?: string | null; created_at?: string };
 export type Portfolio = { portfolio_value: DecimalValue; available_cash: DecimalValue; total_exposure: DecimalValue; realized_pnl: DecimalValue; unrealized_pnl: DecimalValue; positions: Position[] };
 
 export type UserProfile = { id: string; username: string; email: string; display_name?: string | null; status: string; role?: "trader" | "admin" | string; kyc_status: string; created_at: string };
 
 // The auth service answers with its own user shape: no kyc_status, because it does not
 // own that record.
-export type AuthUser = { id: string; username: string; email: string; status: string; role?: "trader" | "admin" | string; created_at: string };
+export type AuthUser = { id: string; username: string; email: string; status: string; role?: "trader" | "admin" | string; email_verified_at?: string | null; created_at: string };
 
 // Shared with the chart components: the candle feed and the daily history endpoint
 // return the same rows.

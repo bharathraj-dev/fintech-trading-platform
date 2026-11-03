@@ -1,0 +1,31 @@
+# The service images use the repository root as their build context and copy only
+# database/, services/<name>/ and services/common/, plus proto/ and simulator/ for the
+# services that generate gRPC stubs at build time. Without this file every build shipped
+# the whole tree — .git, node_modules, .next, caches — which is the single largest part
+# of the time a 13-service build takes.
+.git
+.github
+.qoder
+.worktrees
+projects
+frontend
+docs
+tests
+scripts
+infrastructure
+gateway
+generated
+coverage.xml
+.coverage
+*.md
+.env
+.env.*
+
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
+**/.venv
+**/node_modules
+**/.next

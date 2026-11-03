@@ -3,14 +3,23 @@ from hmac import compare_digest
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from common.auth import get_admin_user, get_authenticated_user
-from database.models import AuditEvent, User, UserCredential, UserKycSubmission
+from database.models import (
+    AuditEvent,
+    AuthActionToken,
+    AuthRefreshToken,
+    AuthSession,
+    User,
+    UserCredential,
+    UserKycSubmission,
+)
 
 from .schemas import (
+    AccountDeletionRequest,
     AuditEventResponse,
     KycReviewRequest,
     KycReviewResponse,
@@ -99,6 +108,10 @@ def update_profile(
                     detail="Email address is already in use",
                 )
             record.email = normalized_email
+            # Verification is a statement about a mailbox, not about an account. The new
+            # address has not been proven, so carrying the old flag over would mark an
+            # unproven address as verified and quietly undo the whole point of it.
+            record.email_verified_at = None
 
     record.updated_at = datetime.now(timezone.utc)
     session.add(
@@ -160,6 +173,80 @@ def change_password(
     )
     session.commit()
 
+
+
+@router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
+def delete_account(
+    payload: AccountDeletionRequest,
+    user: User = Depends(get_authenticated_user),
+    session: Session = Depends(get_session),
+) -> None:
+    """Close the account and erase the parts of it that identify a person.
+
+    Both app stores require a signed-in route to this: an app that lets someone create
+    an account and offers no way to remove it is rejected. The erasure is also a legal
+    obligation rather than a courtesy in the jurisdictions the stores sell in.
+
+    The row itself survives. ``audit_events.actor_user_id`` references it and that
+    table is append-only - a trigger rejects UPDATE and DELETE - so a hard delete of a
+    user with any history cannot succeed even if the cascade would allow it. What goes
+    is the identity: the address and username are replaced with placeholders that free
+    the originals for reuse, the password is deleted outright, and every session,
+    refresh token and pending action token is revoked in the same transaction so no
+    credential outlives the account.
+
+    Balances and ledger history are deliberately kept. Reversing a settled double-entry
+    ledger to erase a paper account would break the invariant that debits equal credits
+    for every journal already written, and the money here is simulated. The remaining
+    row is an opaque id that the audit trail can still resolve.
+    """
+    record = session.get(User, user.id)
+    credential = session.scalar(select(UserCredential).where(UserCredential.user_id == user.id))
+    if record is None or credential is None or not verify_password(credential.password_hash, payload.password):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "INVALID_PASSWORD", "message": "Password is incorrect"},
+        )
+
+    now = datetime.now(timezone.utc)
+    placeholder = f"deleted-{record.id.hex}"
+    # Every live credential dies before the row is scarred: revoked sessions stop the
+    # access tokens on their next request, and the spent refresh and action tokens stop
+    # anything from being revived or a stale reset link from resurrecting the address.
+    session.execute(
+        update(AuthSession)
+        .where(AuthSession.user_id == record.id, AuthSession.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+    session.execute(
+        update(AuthRefreshToken)
+        .where(AuthRefreshToken.user_id == record.id, AuthRefreshToken.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+    session.execute(
+        update(AuthActionToken)
+        .where(AuthActionToken.user_id == record.id, AuthActionToken.consumed_at.is_(None))
+        .values(consumed_at=now)
+    )
+    record.status = "closed"
+    record.email = f"{placeholder}@deleted.invalid"
+    record.username = placeholder
+    record.display_name = None
+    record.email_verified_at = None
+    record.updated_at = now
+    session.delete(credential)
+    session.add(
+        AuditEvent(
+            id=uuid4(),
+            event_type="account_deletion",
+            actor_user_id=record.id,
+            resource_type="user",
+            resource_id=str(record.id),
+            result="success",
+            metadata_json={"balances_retained": True, "ledger_retained": True},
+        )
+    )
+    session.commit()
 
 
 @router.get("/me/kyc", response_model=KycStatusResponse)

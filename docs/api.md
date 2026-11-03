@@ -1,17 +1,26 @@
 # Northstar Trading Platform — API Reference
 
-All client traffic enters through the edge proxy at **`http://localhost:8080`** (Nginx → Kong for
-`/api/*`, direct for `/graphql` and `/ws/*`). Service ports are internal and not published.
+All client traffic enters through the edge proxy at **`https://localhost:8443`** (Nginx → Kong for
+`/api/*`, direct for `/graphql` and `/ws/*`). Service ports are internal and not published. Plain
+HTTP on `:8080` answers only `/health` and redirects everything else to `:8443` with a `308`, so a
+request made over `http` keeps its method and body across the hop.
+
+The certificate is issued locally by `gateway/tls/generate-certs.sh` and signed by the development CA
+at `gateway/tls/certs/ca.crt`. Point a client at it once:
 
 ```
-http://localhost:8080/api/auth/...      -> auth-service
-http://localhost:8080/api/users/...     -> user-service
-http://localhost:8080/api/wallet/...    -> wallet-service
-http://localhost:8080/api/market/...    -> market-service
-http://localhost:8080/api/orders/...    -> order-service
-http://localhost:8080/api/ledger/...    -> ledger-service
-http://localhost:8080/graphql           -> dashboard-service
-ws://localhost:8080/ws/market           -> ticker-service
+curl --cacert gateway/tls/certs/ca.crt https://localhost:8443/api/market/instruments
+```
+
+```
+https://localhost:8443/api/auth/...      -> auth-service
+https://localhost:8443/api/users/...     -> user-service
+https://localhost:8443/api/wallet/...    -> wallet-service
+https://localhost:8443/api/market/...    -> market-service
+https://localhost:8443/api/orders/...    -> order-service
+https://localhost:8443/api/ledger/...    -> ledger-service
+https://localhost:8443/graphql           -> dashboard-service
+wss://localhost:8443/ws/market           -> ticker-service
 ```
 
 gRPC-only services (`matching-engine`, `risk-service`, `portfolio-service`) are never exposed at the
@@ -23,7 +32,7 @@ edge. Contracts live in [`proto/`](../proto).
 
 ### Authentication
 
-Every endpoint except health checks, `POST /api/auth/register`, `POST /api/auth/login` and
+Every endpoint except health checks, the unauthenticated `/api/auth/*` entry points listed below and
 `GET /api/market/*` requires a bearer token:
 
 ```
@@ -32,6 +41,9 @@ Authorization: Bearer <access_token>
 
 Tokens are issued by `auth-service`, are bound to a database session row, and are revoked on logout.
 A token stops working immediately if the session is revoked/expired or the user is suspended.
+
+Access tokens are short-lived (15 minutes). The refresh token beside them is what keeps a closed
+browser signed in: `POST /api/auth/refresh` exchanges it for a new pair without a bearer token.
 
 ### Internal service authentication
 
@@ -87,17 +99,76 @@ use `NUMERIC(24,4)`.
 { "username": "trader_pro", "email": "trader@example.com", "password": "Str0ng-Passphrase" }
 ```
 
-`201` → `{ "access_token": "...", "expires_at": "...", "user": { ... } }`
-`409` if the username or email is already taken.
+`201` → `{ "access_token": "...", "expires_at": "...", "refresh_token": "...", "refresh_expires_at": "...", "user": { ... } }`
+`409` if the username or email is already taken. The account, its first session and its email
+verification token are written in one transaction: an account with no session is an account whose
+owner cannot tell whether registration worked.
 
 ### `POST /api/auth/login`
 
 `{ "email": "...", "password": "..." }` → `200` with the same shape as register.
 Failed logins are recorded as `login_failure` audit events; response is always a generic 401.
 
+### `POST /api/auth/refresh`
+
+`{ "refresh_token": "..." }` → `200` with a new access token and a new refresh token.
+
+No bearer token is required, which is the point: the caller is using this because its access token
+expired. Each refresh token is single-use. Presenting one that was already spent is treated as
+theft — the whole session family is revoked, the revocation is committed before the 401 is sent, and
+an `token_refresh_replay` audit event is written. A client therefore has to serialise its refreshes;
+the console shares one in-flight refresh across every request that hits a 401 at the same time.
+
 ### `POST /api/auth/logout`
 
-Revokes the current session. `204` on success.
+Revokes the current session. Accepts a bearer token, a `{ "refresh_token": "..." }` body, or both;
+the body alone is enough for a browser that reopened after its access token expired. `204` on
+success, and the session's refresh family is revoked with it.
+
+### `GET /api/auth/me`
+
+```json
+{ "id": "…", "username": "trader_pro", "email": "…", "status": "active", "email_verified_at": null }
+```
+
+The auth service's own view of the caller. `/api/users/me` is the trading profile and does not carry
+`email_verified_at`, so this is what the account screen reads to decide whether to offer verification.
+
+### `GET /api/auth/sessions`
+
+Live sessions for the caller, newest first. Each row carries the session `id`, `issued_at` and
+`expires_at`; deleting one with `DELETE /api/auth/sessions/{id}` revokes that session and its refresh
+tokens. Revoking another user's session is a `403`.
+
+### `POST /api/auth/password-reset/request`
+
+`{ "email": "..." }` → `202` with the same message whether or not the address belongs to an account.
+A different answer for a known address would turn this into a list of who banks here. Without a mail
+transport the token comes back in the body as `token` when `AUTH_EXPOSE_ACTION_TOKENS` is on; it is
+`null` otherwise.
+
+### `POST /api/auth/password-reset/confirm`
+
+`{ "token": "...", "new_password": "..." }` → `204`. Single-use, valid for one hour, and replaced
+by any newer request. Every session and refresh token for the account is revoked, because a reset is
+also the recovery path for a compromised account.
+
+### `POST /api/auth/password-change`
+
+Authenticated. `{ "current_password": "...", "new_password": "..." }` → `200` with a fresh token
+pair. Every other device is signed out; the caller keeps working, since being logged out of the
+device you just secured is not a feature.
+
+### `POST /api/auth/email-verification/request`
+
+Authenticated. `202` with `{ "message", "token" }`, where `token` is populated only on a deployment
+with `AUTH_EXPOSE_ACTION_TOKENS` and no mailer. An already-verified address returns `202` with no
+token.
+
+### `POST /api/auth/email-verification/confirm`
+
+`{ "token": "..." }` → `204`, single-use, valid for 24 hours. Idempotent: clicking the same link
+twice is not an error.
 
 ---
 
@@ -362,6 +433,28 @@ order as live for up to one interval after the book closed it.
 Cancels in the matching engine, releases the wallet reservation, and marks the order `cancelled`.
 `400` when the order is already `filled`, `cancelled`, `rejected` or `expired`.
 
+### `POST /api/orders/{order_id}/amend`
+
+```json
+{ "quantity": "1.50", "limit_price": "66000.00", "correlation_id": "…" }
+```
+
+`200` → the replacement order. Either field may be omitted to keep the current value.
+
+The exchange cannot resize an order in place without losing its queue position and its price
+time priority, so an amend is a cancel followed by a fresh submission: the original becomes
+`cancelled`, the new order carries `revision = old.revision + 1` and
+`replaces_order_id = old.order_id`, and any fills already recorded against the original stay with
+it. The reservation is adjusted by the difference rather than released and taken again, so a trader
+who shrinks an order frees exactly the difference and one who re-prices pays for the whole
+unexecuted quantity at the new price.
+
+Risk policy is re-checked against the replacement before anything moves, so an amend cannot be used
+to step around a limit, and an amend whose quantity is at or below the quantity already filled is
+refused with `409 AMEND_BELOW_FILLED`. An amend that needs more funds than are available is
+`409 INSUFFICIENT_FUNDS` and leaves the live order untouched. Both the cancel and the replacement
+are written to the audit log.
+
 ---
 
 ## Ledger Service — `/api/ledger`
@@ -406,7 +499,7 @@ Send the bearer token to scope results to the caller; without it, monetary field
 
 ---
 
-## Ticker Service — `ws://localhost:8080/ws/market`
+## Ticker Service — `wss://localhost:8443/ws/market`
 
 ```json
 { "action": "subscribe", "instrument_id": "…" }
@@ -466,7 +559,8 @@ be taken down by a provider outage.
 
 ## Health
 
-Every service exposes `GET /health` on its internal port. The edge exposes `GET :8080/health`.
+Every service exposes `GET /health` on its internal port. The edge exposes `GET :8080/health` over
+plaintext (the container probe) and `GET :8443/health` over TLS.
 Health returns `200` when the database check passes, `503` otherwise.
 
 ---
@@ -509,3 +603,5 @@ Suspended (`status != active`) accounts are always rejected with `403 ACCOUNT_IN
 | `LLM_BASE_URL` | agent | `https://api.openai.com/v1` | Any OpenAI-compatible `/chat/completions` endpoint |
 | `LLM_MODEL` | agent | `gpt-4o-mini` | Model name, reported back as `provider` |
 | `LLM_TIMEOUT_SECONDS` / `LLM_MAX_OUTPUT_TOKENS` | agent | `20` / `700` | Model call bounds before falling back to `local-engine` |
+| `NEXT_PUBLIC_POSTHOG_KEY` | frontend | — | PostHog project key, inlined at build time; unset keeps session replay off and hides the consent banner |
+| `NEXT_PUBLIC_POSTHOG_HOST` | frontend | `https://us.i.posthog.com` | PostHog ingestion host for the same build |

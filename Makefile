@@ -1,6 +1,6 @@
 .PHONY: help up down restart rebuild logs ps migrate gen-proto seed-history lint test test-unit test-integration \
         test-e2e test-security test-services test-database test-integration-stack test-frontend build-frontend coverage \
-        load-test admin clean verify
+        load-test admin clean verify tls-rotate tls-ca
 
 PYTHON ?= python3
 PYTEST ?= $(PYTHON) -m pytest
@@ -23,6 +23,8 @@ help:
 	@echo "  make gen-proto         - Generate Python gRPC stubs into generated/"
 	@echo "  make seed-history      - Load 15 years of daily bars for each instrument"
 	@echo "  make seed-history-real - Fetch real bars on the host, import them into the DB"
+	@echo "  make tls-rotate        - Reissue the edge's development certificate and reload nginx"
+	@echo "  make tls-ca            - Show the development CA and how to trust it"
 	@echo ""
 	@echo "  make test              - Run every suite that does not need the running stack"
 	@echo "  make test-unit         - Unit tests only"
@@ -56,13 +58,32 @@ ifndef SERVICE
 	$(error usage: make rebuild SERVICE=wallet-service)
 endif
 	docker compose up -d --build $(SERVICE)
-	docker compose restart kong nginx
+	docker compose restart kong
+	# `restart kong nginx` runs both at once, and nginx resolves upstream names on
+	# start, so it could come up before kong's DNS record existed and exit. Wait for
+	# kong to answer first, then bounce the edge.
+	docker compose up -d --wait --no-deps kong
+	docker compose restart nginx
 
 logs:
 	docker compose logs -f
 
 ps:
 	docker compose ps
+
+# Rotates the edge certificate. The tls-init service is a no-op while the leaf is still
+# valid, so rotation has to be asked for; nginx keeps serving the old certificate until
+# it is reloaded, which is why this does both steps.
+tls-rotate:
+	docker compose run --rm -e FORCE_ROTATE=1 tls-init
+	docker compose exec -T nginx nginx -s reload
+
+# The CA is issued once and reused by every leaf, so a browser only has to trust it once.
+# It lives on the host because the tls-init service writes into a bind mount.
+tls-ca:
+	@test -s gateway/tls/certs/ca.crt || (echo "no CA yet; run 'make up' first" && exit 1)
+	@echo "Import gateway/tls/certs/ca.crt into the OS trust store to stop the browser warning:"
+	@echo "  macOS: sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain gateway/tls/certs/ca.crt"
 
 migrate:
 	cd database && PYTHONPATH=.. $(PYTHON) -m alembic -c alembic.ini upgrade head

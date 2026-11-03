@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api } from "../../lib/api";
-import { storeToken } from "../../lib/auth";
+import { trackEvent } from "../../lib/analytics";
 import { Button } from "../../components/ui/Button";
 import { ErrorState } from "../../components/ui/ErrorState";
 
@@ -14,7 +15,14 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [registering, setRegistering] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(false);
+
+  // The recovery screens send the reader back here once they succeed.
+  useEffect(() => {
+    const reason = new URLSearchParams(window.location.search).get("reset");
+    if (reason) setNotice("Password updated. Sign in with the new password.");
+  }, []);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -22,16 +30,18 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
+      // register() and login() persist the access and refresh tokens themselves, so
+      // storing the access token again here would only be a second place to keep in sync.
       if (registering) {
         const u = username.trim() || email.split("@")[0].replace(/[^a-zA-Z0-9_]/g, "_");
-        const res = await api.register(u, email, password);
-        storeToken(res.access_token);
-        router.push("/dashboard");
+        await api.register(u, email, password);
       } else {
-        const res = await api.login(email, password);
-        storeToken(res.access_token);
-        router.push("/dashboard");
+        await api.login(email, password);
       }
+      // Marks the entry into the console in any recording that is already running. No
+      // address or username is sent: the event name is enough to link the replay.
+      trackEvent(registering ? "user_signed_up" : "user_signed_in", { method: "password" });
+      router.push("/dashboard");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Authentication failed. Check your credentials.");
     } finally {
@@ -86,10 +96,16 @@ export default function LoginPage() {
               onChange={(e) => setPassword(e.target.value)}
             />
           </label>
+          {notice && <p className="muted">{notice}</p>}
           {error && <ErrorState message={error} />}
           <Button disabled={loading}>
             {loading ? "Authenticating..." : registering ? "Create Account" : "Sign In"}
           </Button>
+          {!registering && (
+            <p className="muted">
+              <Link href="/forgot-password">Forgot your password?</Link>
+            </p>
+          )}
         </form>
 
         <button
@@ -98,6 +114,7 @@ export default function LoginPage() {
           onClick={() => {
             setRegistering(!registering);
             setError("");
+            setNotice("");
           }}
         >
           {registering ? "Already have an account? Sign in" : "Create a simulator account"}

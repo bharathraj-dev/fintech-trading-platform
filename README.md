@@ -10,7 +10,7 @@ Northstar is an institutional-grade Central Limit Order Book (CLOB) electronic t
 [Trader / Frontend UI (Next.js)]
                │
                ▼
-[Nginx Edge Reverse Proxy (:8080)]
+[Nginx Edge Reverse Proxy (TLS :8443, plaintext :8080 redirects)]
    │                     │                       │
    ▼                     ▼                       ▼
 (/api/*)              (/graphql)              (/ws/*)
@@ -37,7 +37,7 @@ Northstar is an institutional-grade Central Limit Order Book (CLOB) electronic t
 ### Key Components
 
 * **API Gateway & Edge Routing**:
-  * **Nginx** (`:8080`): Edge reverse proxy with rate limiting, SSL, and security headers.
+  * **Nginx** (`:8443` TLS, `:8080` redirect): Edge reverse proxy with rate limiting, TLS 1.2+, HSTS, and security headers. Certificate issued and rotated locally by the `tls-init` service.
   * **Kong** (`:8000`): Upstream routing, CORS, correlation-ID injection, and request limits.
 * **Core Trading Services**:
   * **Order Service** (`services/order-service`): Lifecycle orchestration, pre-trade validations, and order persistence.
@@ -75,18 +75,29 @@ Northstar is an institutional-grade Central Limit Order Book (CLOB) electronic t
 docker compose up -d --build
 ```
 
-The gateway edge will be accessible at `http://localhost:8080`:
-- **Web App**: `http://localhost:8080` (served by the `frontend` service through nginx)
-- **API Endpoints**: `http://localhost:8080/api/*`
-- **GraphQL Dashboard**: `http://localhost:8080/graphql`
-- **WebSocket Feeds**: `ws://localhost:8080/ws/market`
-- **Edge Health**: `http://localhost:8080/health`
+The gateway edge is accessible at `https://localhost:8443`. Plain HTTP on `:8080` only answers `/health` and redirects everything else with a `308`.
+- **Web App**: `https://localhost:8443` (served by the `frontend` service through nginx)
+- **API Endpoints**: `https://localhost:8443/api/*`
+- **GraphQL Dashboard**: `https://localhost:8443/graphql`
+- **WebSocket Feeds**: `wss://localhost:8443/ws/market`
+- **Edge Health**: `http://localhost:8080/health` (plaintext, for the container probe) and `https://localhost:8443/health`
+
+The certificate is signed by a local development CA. Import it once so the browser stops warning, and
+point command-line clients at it with `--cacert`:
+
+```bash
+make tls-ca     # prints gateway/tls/certs/ca.crt and the one-line trust command
+curl --cacert gateway/tls/certs/ca.crt https://localhost:8443/health
+```
+
+`make tls-rotate` reissues the leaf and reloads nginx without touching the CA, so the trust you
+imported survives.
 
 Observability stack:
 - **Grafana**: `http://localhost:3001` (admin / `GRAFANA_ADMIN_PASSWORD`, defaults to `admin`) — pre-provisioned `Northstar Overview` dashboard
 - **Prometheus**: `http://localhost:9090` — scrapes `GET /metrics` on every REST service
 
-Running the console without Docker for local UI work: `cd frontend && npm ci && npm run dev` (then open `http://localhost:3000`, with the API still at `http://localhost:8080`).
+Running the console without Docker for local UI work: `cd frontend && npm ci && npm run dev` (then open `http://localhost:3000`; the API and GraphQL URLs default to same-origin, so set `NEXT_PUBLIC_API_URL=https://localhost:8443` if you want that dev server to talk to the Dockerised edge).
 
 ### 1b. Load Price History
 The History page needs daily bars. Two targets:
@@ -130,6 +141,22 @@ make test-integration-stack
 # Concurrent load against the edge (needs the stack up; not part of `make verify`)
 make load-test CLIENTS=50 SECONDS=30
 ```
+
+### 3. Continuous Integration
+
+`.github/workflows/ci.yml` runs four jobs:
+
+| Job | What it does |
+| --- | --- |
+| `python` | Ruff, Alembic migrations, schema suite, coverage suite, per-service suites, e2e |
+| `frontend` | Vitest, `tsc --noEmit`, `next lint`, production build |
+| `images` | Builds every image in the stack and publishes it to `ghcr.io/<repo>/<service>:<sha>` |
+| `stack` | Pulls those published images and runs `make test-integration-stack` against them |
+
+On a pull request `images` still builds (so every Dockerfile is validated) but does not push, and
+`stack` builds locally because nothing was published. On a push the stack job runs
+`docker compose pull` followed by `up --no-build`, so the contract suites exercise the exact
+artifacts the registry holds, including an edge TLS smoke check.
 
 Suite-level tests need a migrated PostgreSQL reachable via `DATABASE_URL`:
 

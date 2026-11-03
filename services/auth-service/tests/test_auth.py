@@ -194,6 +194,26 @@ def test_email_verification_and_logout_from_a_refresh_token(client):
     assert client.post("/api/auth/refresh", json={"refresh_token": verified.json()["refresh_token"]}).status_code == 401
 
 
+def test_reloading_a_verification_link_is_not_an_error(client):
+    """Browsers re-request links; a second click must not show a red failure page."""
+    issued = _register(client)
+    token = client.post(
+        "/api/auth/email-verification/request",
+        headers={"Authorization": f"Bearer {issued['access_token']}"},
+    ).json()["token"]
+    assert client.post("/api/auth/email-verification/confirm", json={"token": token}).status_code == 204
+    # The token is spent, but the outcome the trader asked for already happened.
+    assert client.post("/api/auth/email-verification/confirm", json={"token": token}).status_code == 204
+
+    me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {issued['access_token']}"})
+    assert me.status_code == 200
+    assert me.json()["email_verified_at"] is not None
+
+    # Only a spent verification token gets that tolerance - a token we never issued
+    # is still an error, and so is a replayed password reset (see above).
+    assert client.post("/api/auth/email-verification/confirm", json={"token": "n" * 43}).status_code == 400
+
+
 def test_password_change_keeps_the_calling_tab_and_drops_the_rest(client):
     issued = _register(client)
     other = client.post("/api/auth/login", json={"email": issued["email"], "password": "StrongPassword9"}).json()

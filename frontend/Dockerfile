@@ -10,12 +10,21 @@ RUN npm ci
 FROM node:20-alpine AS builder
 WORKDIR /app
 
-# The UI is served from the edge gateway on :8080, so the API, GraphQL, and
-# WebSocket endpoints are same-origin and no CORS preflight is involved.
-ARG NEXT_PUBLIC_API_URL=http://localhost:8080
-ARG NEXT_PUBLIC_GRAPHQL_URL=http://localhost:8080/graphql
+# The UI is served from the edge gateway, so the API, GraphQL, and WebSocket
+# endpoints are same-origin and no CORS preflight is involved. Both default to
+# empty, which makes the client resolve relative paths against whatever origin the
+# page was loaded from; hard-coding a port here would break the moment the edge
+# stopped listening in plaintext on it.
+ARG NEXT_PUBLIC_API_URL=
+ARG NEXT_PUBLIC_GRAPHQL_URL=
+# Session replay is also inlined at build time. Left empty, the client never initialises
+# PostHog, so an image built without a project key ships the console with analytics off.
+ARG NEXT_PUBLIC_POSTHOG_KEY=
+ARG NEXT_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
     NEXT_PUBLIC_GRAPHQL_URL=$NEXT_PUBLIC_GRAPHQL_URL \
+    NEXT_PUBLIC_POSTHOG_KEY=$NEXT_PUBLIC_POSTHOG_KEY \
+    NEXT_PUBLIC_POSTHOG_HOST=$NEXT_PUBLIC_POSTHOG_HOST \
     NEXT_TELEMETRY_DISABLED=1
 
 COPY --from=deps /app/node_modules ./node_modules

@@ -54,6 +54,17 @@ class PasswordChangeRequest(BaseModel):
 
 
 
+class AccountDeletionRequest(BaseModel):
+    """Deletion is irreversible, so it re-enters the password.
+
+    A borrowed session - a shared laptop, a stolen token - should not be enough to
+    erase an account. The password is the one credential the token holder does not
+    have.
+    """
+
+    password: str = Field(min_length=1, max_length=128)
+
+
 class AuditEventResponse(BaseModel):
     id: UUID
     event_type: str

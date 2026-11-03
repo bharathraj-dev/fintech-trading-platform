@@ -37,8 +37,16 @@ generated/
 *.tmp
 
 
+# Edge TLS material issued by gateway/tls/generate-certs.sh. Never commit a key;
+# `make up` regenerates whatever is missing.
+gateway/tls/certs/*
+!gateway/tls/certs/.gitkeep
+
 # IDE-generated agent workspace state (repo knowledge cache, not source)
 .qoder/
+
+# Agent runtime state and caches, including local secret tokens
+.freebuff/
 
 # Git worktrees used for parallel agent branches
 .worktrees/

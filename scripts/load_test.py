@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 from collections import Counter
+from pathlib import Path
 
 import httpx
 
@@ -92,8 +93,9 @@ def _worker(
     headers: dict[str, str],
     deadline: float,
     results: Results,
+    verify: bool | str,
 ) -> None:
-    with httpx.Client(base_url=base_url, headers=headers, timeout=10.0) as client:
+    with httpx.Client(base_url=base_url, headers=headers, timeout=10.0, verify=verify) as client:
         while time.monotonic() < deadline:
             started = time.perf_counter()
             try:
@@ -106,7 +108,17 @@ def _worker(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Concurrent load against the Northstar edge.")
-    parser.add_argument("--base-url", default="http://localhost:8080")
+    parser.add_argument("--base-url", default="https://localhost:8443")
+    parser.add_argument(
+        "--ca-bundle",
+        default=None,
+        help="CA certificate for the edge (defaults to the local development CA)",
+    )
+    parser.add_argument(
+        "--insecure",
+        action="store_true",
+        help="skip certificate verification; the edge only presents the local development CA",
+    )
     parser.add_argument("--path", default="", help="defaults to the snapshot route of the first instrument")
     parser.add_argument("--token", default="", help="bearer token for authenticated routes")
     parser.add_argument("--clients", type=int, default=20, help="concurrent workers")
@@ -114,10 +126,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-error-rate", type=float, default=0.01, help="fail above this share of 5xx/transport errors")
     args = parser.parse_args(argv)
 
+    # The edge stopped serving plaintext: :8080 redirects to the TLS listener, and the
+    # certificate is signed by a CA the system trust store has never heard of. Default to
+    # that CA, which lives on the host, instead of failing every worker with a transport
+    # error that looks like an outage.
+    if args.insecure:
+        verify: bool | str = False
+    else:
+        candidate = args.ca_bundle or str(Path(__file__).resolve().parent.parent / "gateway" / "tls" / "certs" / "ca.crt")
+        if not Path(candidate).is_file():
+            print(
+                f"no CA bundle at {candidate}; run `make up` to issue one, pass --ca-bundle, or use --insecure",
+                file=sys.stderr,
+            )
+            return 2
+        verify = candidate
+
     headers = {"Authorization": f"Bearer {args.token}"} if args.token else {}
     path = args.path
     if not path:
-        with httpx.Client(headers=headers) as client:
+        with httpx.Client(headers=headers, verify=verify) as client:
             instrument_id = _discover(client, args.base_url)
         if instrument_id is None:
             return 2
@@ -128,7 +156,7 @@ def main(argv: list[str] | None = None) -> int:
     workers = [
         threading.Thread(
             target=_worker,
-            args=(args.base_url, path, headers, deadline, results),
+            args=(args.base_url, path, headers, deadline, results, verify),
             name=f"load-{index}",
             daemon=True,
         )

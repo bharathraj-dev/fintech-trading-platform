@@ -271,6 +271,32 @@ label {
     background: #f8e5e2;
 }
 
+.consent-banner {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 40;
+    width: min(460px, calc(100vw - 40px));
+    display: grid;
+    gap: 14px;
+    padding: 20px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    box-shadow: 0 18px 40px rgba(28, 61, 44, .14);
+}
+
+.consent-banner p {
+    margin: 6px 0 0;
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+.consent-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
 .login {
     min-height: 100vh;
     display: grid;
@@ -902,4 +928,41 @@ label {
     padding: 10px 12px;
     background: var(--panel);
     color: var(--ink);
+}
+
+/* Standalone documents (privacy, terms). Deliberately not inside .shell: a policy has
+   to be readable by someone who is signed out, including a store reviewer. */
+.legal {
+    max-width: 78ch;
+    margin: 0 auto;
+    padding: 56px 24px 80px;
+    line-height: 1.75;
+}
+
+.legal h1 {
+    font-size: clamp(30px, 4vw, 44px);
+}
+
+.legal h2 {
+    margin-top: 36px;
+}
+
+.legal ul {
+    padding-left: 20px;
+    margin-bottom: 16px;
+}
+
+.legal li {
+    margin-bottom: 8px;
+}
+
+.legal a {
+    color: var(--green);
+    text-decoration: underline;
+}
+
+.legal footer {
+    margin-top: 48px;
+    padding-top: 20px;
+    border-top: 1px solid var(--line);
 }

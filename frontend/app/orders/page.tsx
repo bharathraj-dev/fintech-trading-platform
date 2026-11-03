@@ -38,6 +38,13 @@ export default function OrdersPage() {
     await loadData();
   }
 
+  async function handleAmend(orderId: string, changes: { quantity: string; limit_price?: string }) {
+    // The replacement is a new order, so the list has to be reloaded rather than
+    // patched: the amended row's id, revision and state all change.
+    await api.amendOrder(orderId, changes);
+    await loadData();
+  }
+
   return (
     <AppShell>
       <header className="topbar">
@@ -56,7 +63,7 @@ export default function OrdersPage() {
             <OrderForm instruments={instruments} />
           </Card>
           <Card title="Order history">
-            <OrderHistory orders={orders} onCancel={handleCancel} />
+            <OrderHistory orders={orders} onCancel={handleCancel} onAmend={handleAmend} />
           </Card>
         </div>
       )}

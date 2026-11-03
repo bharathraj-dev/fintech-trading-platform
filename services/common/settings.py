@@ -28,10 +28,21 @@ class ServiceSettings(BaseSettings):
     jwt_refresh_token_ttl_seconds: int = Field(default=2_592_000, ge=3600, le=7_776_000)
     auth_reset_token_ttl_seconds: int = Field(default=3600, ge=300, le=86_400)
     auth_verification_token_ttl_seconds: int = Field(default=86_400, ge=300, le=604_800)
-    # No mail transport exists in this deployment, so a reset or verification token
-    # can only reach its owner if the caller is handed it in the response. That is
-    # fine on a laptop and is a credential leak anywhere else, hence the flag.
+    # With MAIL_PROVIDER=none a reset or verification token can only reach its owner
+    # if the caller is handed it in the response. That is fine on a laptop and is a
+    # credential leak anywhere else, hence the flag. Any deployment that can send mail
+    # leaves it false.
     auth_expose_action_tokens: bool = False
+    # Outbound mail. 'none' is the shipped behaviour: nothing is delivered, and the
+    # signup flow cannot complete for a real user. 'resend' posts to the Resend HTTP
+    # API with the single key below.
+    mail_provider: str = Field(default="none", min_length=1, max_length=20)
+    resend_api_key: SecretStr | None = None
+    mail_from_address: str = Field(default="no-reply@northstar.example", min_length=3)
+    mail_from_name: str = Field(default="Northstar Paper Trading", min_length=1)
+    # The origin a browser can actually open. Reset and verification links are built
+    # against it, so it is the public URL, not an internal service hostname.
+    app_public_url: str = Field(default="http://localhost:3000", min_length=1)
     auth_allow_ephemeral_keys: bool = False
     order_service_token: SecretStr | None = None
     require_kyc_for_trading: bool = False
@@ -42,6 +53,22 @@ class ServiceSettings(BaseSettings):
         if not value.startswith(("postgresql+psycopg://", "postgresql://")):
             raise ValueError("DATABASE_URL must use PostgreSQL")
         return value
+
+    @field_validator("mail_provider")
+    @classmethod
+    def validate_mail_provider(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in {"none", "resend"}:
+            raise ValueError("MAIL_PROVIDER must be 'none' or 'resend'")
+        return normalized
+
+    @field_validator("app_public_url")
+    @classmethod
+    def validate_app_public_url(cls, value: str) -> str:
+        normalized = value.strip().rstrip("/")
+        if not normalized.startswith(("http://", "https://")):
+            raise ValueError("APP_PUBLIC_URL must be an absolute http(s) URL")
+        return normalized
 
 
 @lru_cache(maxsize=1)

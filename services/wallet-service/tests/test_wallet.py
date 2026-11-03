@@ -452,3 +452,246 @@ def test_order_reservation_idempotency_conflict_and_insufficient_funds(client, a
     )
     assert conflict.status_code == 409
     assert conflict.json()["detail"]["code"] == "IDEMPOTENCY_CONFLICT"
+
+
+def _reserve_buy(client, headers, user_id, *, quantity="1.00000000", price="100.00000000", order_id=None):
+    response = client.post(
+        "/api/wallet/order-reservations",
+        json={
+            "order_id": str(order_id or uuid4()),
+            "account_id": str(user_id),
+            "side": "buy",
+            "base_asset": "BTC",
+            "quote_asset": "USD",
+            "quantity": quantity,
+            "reservation_price": price,
+            "idempotency_key": f"wallet-reserve-{uuid4()}",
+        },
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _adjust(client, headers, user_id, reservation_id, *, quantity, price=None, order_id=None, key=None):
+    body = {
+        "account_id": str(user_id),
+        "quantity": quantity,
+        "idempotency_key": key or f"wallet-adjust-{uuid4()}",
+        "correlation_id": "wallet-test",
+    }
+    if price is not None:
+        body["reservation_price"] = price
+    if order_id is not None:
+        body["order_id"] = str(order_id)
+    return client.post(f"/api/wallet/order-reservations/{reservation_id}/adjust", json=body, headers=headers)
+
+
+def test_adjust_requires_internal_order_service_auth(client, auth_headers):
+    user_headers, user_id, _ = auth_headers
+    reservation = _reserve_buy(client, order_headers(client, user_headers), user_id)
+    response = _adjust(client, user_headers, user_id, reservation["reservation_id"], quantity="2.00000000", price="100.00000000")
+    assert response.status_code == 403
+
+
+def test_buy_amend_moves_only_the_difference(client, auth_headers, db_session):
+    """Up-sizing a buy takes the shortfall; down-sizing gives the surplus back."""
+    user_headers, user_id, quote_wallet_id = auth_headers
+    headers = order_headers(client, user_headers)
+    reservation = _reserve_buy(client, headers, user_id)
+    balance = db_session.get(Balance, quote_wallet_id)
+    assert balance.available == Decimal("9900.00000000")
+    assert balance.locked == Decimal("100.00000000")
+
+    replacement_order_id = uuid4()
+    larger = _adjust(
+        client,
+        headers,
+        user_id,
+        reservation["reservation_id"],
+        quantity="2.00000000",
+        price="100.00000000",
+        order_id=replacement_order_id,
+    )
+    assert larger.status_code == 200, larger.text
+    body = larger.json()
+    assert Decimal(body["delta_amount"]) == Decimal("100.00000000")
+    assert Decimal(body["remaining_amount"]) == Decimal("200.00000000")
+    assert Decimal(body["remaining_quantity"]) == Decimal("2.00000000")
+    assert body["order_id"] == str(replacement_order_id)
+    db_session.expire_all()
+    balance = db_session.get(Balance, quote_wallet_id)
+    assert balance.available == Decimal("9800.00000000")
+    assert balance.locked == Decimal("200.00000000")
+
+    smaller = _adjust(client, headers, user_id, reservation["reservation_id"], quantity="1.50000000", price="100.00000000")
+    assert smaller.status_code == 200, smaller.text
+    assert Decimal(smaller.json()["delta_amount"]) == Decimal("-50.00000000")
+    db_session.expire_all()
+    balance = db_session.get(Balance, quote_wallet_id)
+    assert balance.available == Decimal("9850.00000000")
+    assert balance.locked == Decimal("150.00000000")
+
+
+def test_buy_amend_reprices_the_whole_remaining_lock(client, auth_headers, db_session):
+    """A higher limit price needs more quote for the units already covered, not just the delta."""
+    user_headers, user_id, quote_wallet_id = auth_headers
+    headers = order_headers(client, user_headers)
+    reservation = _reserve_buy(client, headers, user_id)
+
+    repriced = _adjust(client, headers, user_id, reservation["reservation_id"], quantity="1.00000000", price="120.00000000")
+    assert repriced.status_code == 200, repriced.text
+    assert Decimal(repriced.json()["delta_amount"]) == Decimal("20.00000000")
+    db_session.expire_all()
+    balance = db_session.get(Balance, quote_wallet_id)
+    assert balance.available == Decimal("9880.00000000")
+    assert balance.locked == Decimal("120.00000000")
+
+
+def test_amend_after_a_partial_fill_targets_the_unexecuted_quantity(client, auth_headers, db_session):
+    """Ten ordered, two filled, amended to twelve: the lock must end up covering ten."""
+    user_headers, user_id, quote_wallet_id = auth_headers
+    headers = order_headers(client, user_headers)
+    reservation = _reserve_buy(client, headers, user_id, quantity="10.00000000")
+    fill = client.post(
+        f"/api/wallet/order-reservations/{reservation['reservation_id']}/executions",
+        json={"execution_id": str(uuid4()), "executed_quantity": "2.00000000", "execution_price": "100.00000000"},
+        headers=headers,
+    )
+    assert fill.status_code == 200, fill.text
+    assert Decimal(fill.json()["remaining_quantity"]) == Decimal("8.00000000")
+
+    amended = _adjust(client, headers, user_id, reservation["reservation_id"], quantity="12.00000000", price="100.00000000")
+    assert amended.status_code == 200, amended.text
+    assert Decimal(amended.json()["remaining_quantity"]) == Decimal("10.00000000")
+    assert Decimal(amended.json()["delta_amount"]) == Decimal("200.00000000")
+    db_session.expire_all()
+    balance = db_session.get(Balance, quote_wallet_id)
+    assert balance.locked == Decimal("1000.00000000")
+
+
+def test_amend_below_the_filled_quantity_is_refused(client, auth_headers):
+    user_headers, user_id, _ = auth_headers
+    headers = order_headers(client, user_headers)
+    reservation = _reserve_buy(client, headers, user_id, quantity="10.00000000")
+    assert client.post(
+        f"/api/wallet/order-reservations/{reservation['reservation_id']}/executions",
+        json={"execution_id": str(uuid4()), "executed_quantity": "4.00000000", "execution_price": "100.00000000"},
+        headers=headers,
+    ).status_code == 200
+
+    refused = _adjust(client, headers, user_id, reservation["reservation_id"], quantity="4.00000000", price="100.00000000")
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["code"] == "AMEND_BELOW_FILLED"
+
+
+def test_amend_needs_the_extra_funds_and_changes_nothing_without_them(client, auth_headers, db_session):
+    user_headers, user_id, quote_wallet_id = auth_headers
+    headers = order_headers(client, user_headers)
+    reservation = _reserve_buy(client, headers, user_id)
+
+    refused = _adjust(client, headers, user_id, reservation["reservation_id"], quantity="200.00000000", price="100.00000000")
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["code"] == "INSUFFICIENT_FUNDS"
+    # The failed amend locked nothing and left the reservation as it was.
+    db_session.expire_all()
+    balance = db_session.get(Balance, quote_wallet_id)
+    assert balance.available == Decimal("9900.00000000")
+    assert balance.locked == Decimal("100.00000000")
+    from database.models import WalletReservation
+
+    row = db_session.get(WalletReservation, reservation["reservation_id"])
+    assert row.remaining_quantity == Decimal("1.00000000")
+    assert row.remaining_amount == Decimal("100.00000000")
+
+
+def test_amend_is_idempotent_and_rejects_a_changed_body(client, auth_headers, db_session):
+    user_headers, user_id, quote_wallet_id = auth_headers
+    headers = order_headers(client, user_headers)
+    reservation = _reserve_buy(client, headers, user_id)
+    key = f"wallet-adjust-{uuid4()}"
+
+    first = _adjust(client, headers, user_id, reservation["reservation_id"], quantity="3.00000000", price="100.00000000", key=key)
+    assert first.status_code == 200, first.text
+    replay = _adjust(client, headers, user_id, reservation["reservation_id"], quantity="3.00000000", price="100.00000000", key=key)
+    assert replay.status_code == 200
+    assert replay.json()["remaining_quantity"] == first.json()["remaining_quantity"]
+    assert replay.json()["delta_amount"] == first.json()["delta_amount"]
+    # The replay did not move the balance a second time.
+    db_session.expire_all()
+    assert db_session.get(Balance, quote_wallet_id).locked == Decimal("300.00000000")
+
+    changed = _adjust(client, headers, user_id, reservation["reservation_id"], quantity="4.00000000", price="100.00000000", key=key)
+    assert changed.status_code == 409
+    assert changed.json()["detail"]["code"] == "IDEMPOTENCY_CONFLICT"
+
+
+def test_sell_amend_resizes_the_base_lock(client, auth_headers, db_session):
+    user_headers, user_id, _ = auth_headers
+    base_wallet_id = create_asset_balance(db_session, user_id, "ETH", Decimal("3.00000000"))
+    headers = order_headers(client, user_headers)
+    reservation = client.post(
+        "/api/wallet/order-reservations",
+        json={
+            "order_id": str(uuid4()),
+            "account_id": str(user_id),
+            "side": "sell",
+            "base_asset": "ETH",
+            "quote_asset": "USD",
+            "quantity": "1.00000000",
+            "idempotency_key": f"wallet-sell-{uuid4()}",
+        },
+        headers=headers,
+    )
+    assert reservation.status_code == 200, reservation.text
+    reservation_id = reservation.json()["reservation_id"]
+
+    larger = _adjust(client, headers, user_id, reservation_id, quantity="2.00000000")
+    assert larger.status_code == 200, larger.text
+    assert Decimal(larger.json()["delta_amount"]) == Decimal("1.00000000")
+    db_session.expire_all()
+    balance = db_session.get(Balance, base_wallet_id)
+    assert balance.available == Decimal("1.00000000")
+    assert balance.locked == Decimal("2.00000000")
+
+    smaller = _adjust(client, headers, user_id, reservation_id, quantity="0.50000000")
+    assert smaller.status_code == 200, smaller.text
+    assert Decimal(smaller.json()["delta_amount"]) == Decimal("-1.50000000")
+    db_session.expire_all()
+    balance = db_session.get(Balance, base_wallet_id)
+    assert balance.available == Decimal("2.50000000")
+    assert balance.locked == Decimal("0.50000000")
+
+
+def test_amend_writes_a_balanced_ledger_pair_and_an_audit_row(client, auth_headers, db_session):
+    user_headers, user_id, _ = auth_headers
+    headers = order_headers(client, user_headers)
+    reservation = _reserve_buy(client, headers, user_id)
+
+    adjusted = _adjust(client, headers, user_id, reservation["reservation_id"], quantity="2.00000000", price="100.00000000")
+    assert adjusted.status_code == 200, adjusted.text
+    rows = db_session.execute(
+        text(
+            "SELECT e.transaction_id, "
+            "SUM(CASE WHEN e.direction = 'debit' THEN e.amount ELSE 0 END) AS debits, "
+            "SUM(CASE WHEN e.direction = 'credit' THEN e.amount ELSE 0 END) AS credits "
+            "FROM ledger_entries e "
+            "WHERE e.reference_type = 'order_reservation_adjust' AND e.reference_id = :reservation_id "
+            "GROUP BY e.transaction_id"
+        ),
+        {"reservation_id": reservation["reservation_id"]},
+    ).all()
+    assert rows
+    assert all(row.debits == row.credits for row in rows)
+    assert sum(row.debits for row in rows) == Decimal("100.00000000")
+
+    audited = db_session.execute(
+        text(
+            "SELECT metadata AS event_metadata FROM audit_events "
+            "WHERE event_type = 'wallet.reservation_adjusted' AND resource_id = :reservation_id"
+        ),
+        {"reservation_id": reservation["reservation_id"]},
+    ).first()
+    assert audited is not None
+    assert audited.event_metadata["quantity_after"] == "2.00000000"
+    assert audited.event_metadata["delta_amount"] == "100.00000000"

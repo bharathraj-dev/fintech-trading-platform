@@ -1,13 +1,15 @@
 import logging
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from sqlalchemy import desc, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from common.crypto import TokenManager
+from common.mail import MailDeliveryError, MailTransport, OutgoingMail, render_action_mail
 from common.settings import ServiceSettings
 from database.models import AuditEvent, AuthSession, User, UserCredential
 
@@ -31,6 +33,7 @@ from .tokens import (
     RefreshTokenReplayed,
     claim_action_token,
     claim_refresh_token,
+    find_action_token,
     issue_action_token,
     issue_refresh_token,
     revoke_all_refresh_tokens,
@@ -54,6 +57,66 @@ def get_token_manager(request: Request) -> TokenManager:
 
 def get_auth_settings(request: Request) -> ServiceSettings:
     return request.app.state.auth_settings
+
+
+def get_mail_transport(request: Request) -> MailTransport:
+    return request.app.state.mail_transport
+
+
+VERIFICATION_PATH = "/verify-email"
+RESET_PATH = "/reset-password"
+
+
+def _action_url(settings: ServiceSettings, purpose: str, token: str) -> str:
+    """The link a recipient can actually open, built from the public origin.
+
+    Not from the request's own host: the service is reached through the gateway on an
+    internal name, so a link built from `Host` would be unroutable from a phone.
+    """
+    path = VERIFICATION_PATH if purpose == EMAIL_VERIFICATION else RESET_PATH
+    return f"{settings.app_public_url.rstrip('/')}{path}?token={quote(token, safe='')}"
+
+
+def _deliver(transport: MailTransport, mail: OutgoingMail, endpoint: str) -> None:
+    try:
+        transport.send(mail)
+    except MailDeliveryError as error:
+        # The exception carries a status code or a transport message, never the body,
+        # so it is safe to log. The request has already been answered successfully:
+        # the token is committed and the caller can retry the resend instead.
+        logger.error("mail.delivery_failed: %s", error, extra={"endpoint": endpoint, "result": "failure"})
+
+
+def _queue_action_mail(
+    background: BackgroundTasks,
+    transport: MailTransport,
+    settings: ServiceSettings,
+    *,
+    to: str,
+    purpose: str,
+    token: str,
+) -> None:
+    """Hand the link to the mail transport after the response goes out.
+
+    Sending inline would add a provider round-trip to exactly one branch of
+    /password-reset/request - the branch where the address belongs to an account - and
+    that difference in latency is a timing oracle in a handler whose entire job is to
+    answer identically either way. Deferring it also means a mail outage cannot turn a
+    committed reset request into a 500.
+    """
+    ttl = (
+        settings.auth_verification_token_ttl_seconds
+        if purpose == EMAIL_VERIFICATION
+        else settings.auth_reset_token_ttl_seconds
+    )
+    mail = render_action_mail(
+        to=to,
+        purpose=purpose,
+        action_url=_action_url(settings, purpose, token),
+        ttl_seconds=ttl,
+    )
+    endpoint = VERIFICATION_PATH if purpose == EMAIL_VERIFICATION else RESET_PATH
+    background.add_task(_deliver, transport, mail, endpoint)
 
 
 def safe_authentication_error() -> HTTPException:
@@ -172,9 +235,11 @@ def _open_session(
 def register(
     payload: RegistrationRequest,
     request: Request,
+    background_tasks: BackgroundTasks,
     session: Session = Depends(get_session),
     token_manager: TokenManager = Depends(get_token_manager),
     settings: ServiceSettings = Depends(get_auth_settings),
+    mail_transport: MailTransport = Depends(get_mail_transport),
 ) -> TokenResponse:
     normalized_email = str(payload.email).strip().lower()
     existing = session.scalar(select(User).where((User.email == normalized_email) | (User.username == payload.username)))
@@ -184,13 +249,14 @@ def register(
     user = User(id=uuid4(), username=payload.username, email=normalized_email, status="active")
     credential = UserCredential(user_id=user.id, password_hash=hash_password(payload.password))
     session.add_all([user, credential])
+    verification_token = ""
     try:
         session.flush()
         _audit(session, "registration", user_id=user.id, resource_type="user", resource_id=str(user.id))
         response, _ = _open_session(session, token_manager, settings, user, now=now)
         # Registration does not block on proving the address, but the link has to
         # exist from the first minute or "unverified" becomes permanent.
-        issue_action_token(
+        verification_token = issue_action_token(
             session,
             user_id=user.id,
             purpose=EMAIL_VERIFICATION,
@@ -201,6 +267,14 @@ def register(
     except IntegrityError:
         session.rollback()
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An account with those registration details already exists") from None
+    _queue_action_mail(
+        background_tasks,
+        mail_transport,
+        settings,
+        to=normalized_email,
+        purpose=EMAIL_VERIFICATION,
+        token=verification_token,
+    )
     return response
 
 
@@ -323,6 +397,25 @@ def refresh_token(
     )
 
 
+@router.get("/me", response_model=UserResponse)
+def current_user(
+    request: Request,
+    session: Session = Depends(get_session),
+    token_manager: TokenManager = Depends(get_token_manager),
+) -> UserResponse:
+    """The caller's auth record, including whether the address is verified.
+
+    The profile endpoint in user-service returns the trading profile but not
+    email_verified_at, so the account screen had no way to tell an unverified
+    address from a verified one.
+    """
+    auth_session = _require_auth_session(request, session, token_manager)
+    user = session.get(User, auth_session.user_id)
+    if user is None:
+        raise safe_authentication_error()
+    return UserResponse.model_validate(user)
+
+
 @router.get("/sessions", response_model=list[SessionResponse])
 def list_sessions(
     request: Request,
@@ -366,8 +459,10 @@ def revoke_session(
 def request_password_reset(
     payload: PasswordResetRequest,
     request: Request,
+    background_tasks: BackgroundTasks,
     session: Session = Depends(get_session),
     settings: ServiceSettings = Depends(get_auth_settings),
+    mail_transport: MailTransport = Depends(get_mail_transport),
 ) -> ActionTokenResponse:
     """Start a reset for an address, whether or not it belongs to an account.
 
@@ -390,6 +485,15 @@ def request_password_reset(
         _audit(session, "password_reset_requested", user_id=user.id, resource_type="user", resource_id=str(user.id))
         logger.info("Password reset requested for user %s", user.id)
     session.commit()
+    if token is not None:
+        _queue_action_mail(
+            background_tasks,
+            mail_transport,
+            settings,
+            to=normalized_email,
+            purpose=PASSWORD_RESET,
+            token=token,
+        )
     return ActionTokenResponse(message=message, token=token if settings.auth_expose_action_tokens else None)
 
 
@@ -466,9 +570,11 @@ def change_password(
 @router.post("/email-verification/request", status_code=status.HTTP_202_ACCEPTED, response_model=ActionTokenResponse)
 def request_email_verification(
     request: Request,
+    background_tasks: BackgroundTasks,
     session: Session = Depends(get_session),
     token_manager: TokenManager = Depends(get_token_manager),
     settings: ServiceSettings = Depends(get_auth_settings),
+    mail_transport: MailTransport = Depends(get_mail_transport),
 ) -> ActionTokenResponse:
     auth_session = _require_auth_session(request, session, token_manager)
     user = session.get(User, auth_session.user_id)
@@ -486,6 +592,14 @@ def request_email_verification(
     )
     _audit(session, "email_verification_requested", user_id=user.id, resource_type="user", resource_id=str(user.id))
     session.commit()
+    _queue_action_mail(
+        background_tasks,
+        mail_transport,
+        settings,
+        to=user.email,
+        purpose=EMAIL_VERIFICATION,
+        token=token,
+    )
     return ActionTokenResponse(
         message="A verification link has been sent to the address on this account.",
         token=token if settings.auth_expose_action_tokens else None,
@@ -501,6 +615,15 @@ def confirm_email_verification(
     now = datetime.now(timezone.utc)
     record = claim_action_token(session, token=payload.token, purpose=EMAIL_VERIFICATION, now=now)
     if record is None:
+        # A reloaded link is not an attack and not an error. If this verification
+        # token was already spent and the address is verified, the outcome the
+        # trader wanted has happened, so answer 204 instead of a red error page.
+        # Password reset deliberately does not get this treatment: replaying a
+        # reset link can only ever undo someone's intent.
+        spent = find_action_token(session, token=payload.token, purpose=EMAIL_VERIFICATION)
+        already_verified = session.get(User, spent.user_id) if spent is not None else None
+        if already_verified is not None and already_verified.email_verified_at is not None:
+            return
         raise invalid_token_error("This verification link is invalid or has expired")
     user = session.get(User, record.user_id)
     if user is None:

@@ -188,6 +188,21 @@ def issue_action_token(
     return token
 
 
+def find_action_token(session: Session, *, token: str, purpose: str) -> AuthActionToken | None:
+    """Look up a token row without requiring it to be unused.
+
+    `claim_action_token` hides the difference between unknown, spent and expired on
+    purpose. A caller with a benign reason to accept a spent token - an email link
+    the browser reloaded - needs the row itself, so this lookup returns it and
+    leaves the decision to the caller.
+    """
+    return session.scalar(
+        select(AuthActionToken).where(
+            AuthActionToken.token_hash == digest(token), AuthActionToken.purpose == purpose
+        )
+    )
+
+
 def claim_action_token(
     session: Session,
     *,

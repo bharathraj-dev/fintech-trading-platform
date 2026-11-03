@@ -8,7 +8,7 @@ Northstar is an institutional-grade, event-driven Central Limit Order Book (CLOB
 [Trader / Frontend UI (Next.js)]
                │
                ▼
-[Nginx Edge Reverse Proxy (Port 8080)]
+[Nginx Edge Reverse Proxy (TLS :8443, plaintext :8080 redirects)]
    │                     │                       │
    ▼                     ▼                       ▼
 (/api/*)              (/graphql)              (/ws/*)
@@ -81,7 +81,15 @@ In short: **the risk policy is leverage-aware, but the settlement model is spot.
 
 ## Web Console Delivery
 
-The Next.js console is built as a standalone server bundle (`output: "standalone"` in `frontend/next.config.mjs`) and runs as the `frontend` Compose service on port 3000. Nginx proxies `location /` to it, so the browser reaches the UI and the API on the same origin (`http://localhost:8080`) and no cross-origin preflight is involved. `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_GRAPHQL_URL` are inlined at image build time for that reason.
+The Next.js console is built as a standalone server bundle (`output: "standalone"` in `frontend/next.config.mjs`) and runs as the `frontend` Compose service on port 3000. Nginx proxies `location /` to it, so the browser reaches the UI and the API on the same origin and no cross-origin preflight is involved. `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_GRAPHQL_URL` are inlined at image build time and both default to empty, which makes the client resolve `/api` and `/graphql` against whatever origin served the page; the same bundle therefore works over TLS and over a plaintext dev port without a rebuild.
+
+## Edge TLS
+
+Nginx terminates TLS on `:8443`. Plain HTTP on `:8080` answers `/health` for the container probe and returns `308` for everything else, so the API is not reachable in clear text.
+
+Key material is not baked into an image and not committed. The `tls-init` Compose service runs `gateway/tls/generate-certs.sh` before nginx starts and writes into `gateway/tls/certs/` (bind mount, read-only inside nginx, ignored by git). It is idempotent — a valid leaf covering the configured hosts is left alone — and it rotates when the leaf is inside `TLS_RENEW_BEFORE_DAYS` of expiry, when `TLS_HOSTS` changes the subjectAltName set, or when asked: `make tls-rotate` reissues the leaf and reloads nginx. The development CA is issued once and reused, so a browser or curl only trusts it once (`make tls-ca`).
+
+Protocol policy lives in the `http` block of `gateway/nginx/nginx.conf`: TLS 1.2 floor, ECDHE + AEAD ciphers only, session tickets disabled, HSTS with a one-year max-age on every TLS response.
 
 ## Observability
 
