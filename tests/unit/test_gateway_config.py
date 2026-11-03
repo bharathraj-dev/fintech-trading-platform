@@ -52,3 +52,19 @@ def test_csp_allows_the_nextjs_inline_bootstrap(csp):
 def test_csp_allows_the_market_websocket(csp):
     connect_src = _directive(csp, "connect-src") or ""
     assert "ws:" in connect_src, "the ticker feed connects over ws:// through the same origin"
+
+
+def test_api_rate_limit_is_keyed_on_the_caller_not_only_the_address():
+    """A per-address API bucket punishes everyone behind one NAT and hides one client
+    inside a crowd. The zone has to key on the mapped caller variable, with the address
+    as the anonymous fallback."""
+    text = NGINX_CONF.read_text()
+
+    assert re.search(r"map\s+\$http_authorization\s+\$api_caller", text), (
+        "the edge must map Authorization (falling back to the client address) to $api_caller"
+    )
+    assert re.search(r"limit_req_zone\s+\$api_caller\s+zone=api_requests", text), (
+        "api_requests must be keyed on $api_caller, not on $binary_remote_addr"
+    )
+    # Brute force is still an attack from an address, so sign-in keeps the address key.
+    assert re.search(r"limit_req_zone\s+\$binary_remote_addr\s+zone=auth_requests", text)

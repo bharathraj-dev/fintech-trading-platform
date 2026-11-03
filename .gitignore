@@ -42,6 +42,10 @@ generated/
 gateway/tls/certs/*
 !gateway/tls/certs/.gitkeep
 
+# Database dumps from scripts/backup_database.sh. A dump is a full copy of every
+# account in the platform; it must never be committed.
+backups/
+
 # IDE-generated agent workspace state (repo knowledge cache, not source)
 .qoder/
 

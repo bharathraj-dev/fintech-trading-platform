@@ -1,0 +1,110 @@
+# Production overlay. Same topology as docker-compose.yml - this file changes posture,
+# not architecture, so what CI tested is still what runs.
+#
+#   cp .env.example .env      # then fill in every value marked required below
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build
+#
+# The `:?` markers are deliberate: an unset value fails the command instead of silently
+# falling back to a development default. A development password or a development CA in
+# front of real users is exactly the class of mistake this file exists to prevent.
+
+x-production-environment: &production-environment
+  environment:
+    ENVIRONMENT: production
+
+services:
+  postgres:
+    environment:
+      # Without this the base file would keep `local_dev_only_password`.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+
+  # The development CA reissues a leaf whenever the current one looks invalid, so on a
+  # host with real certificates it would overwrite them on the next `up`. nginx still
+  # waits for this step to report success, so it exits 0 without touching anything.
+  # Put certificates issued for your domain in gateway/tls/certs/ instead.
+  tls-init:
+    entrypoint:
+      - /bin/sh
+      - -c
+      - echo "tls-init disabled in production; mount certificates issued for your domain in gateway/tls/certs"
+    restart: "no"
+
+  auth-service:
+    environment:
+      ENVIRONMENT: production
+      # A live reset token must never come back in an HTTP response in production.
+      AUTH_EXPOSE_ACTION_TOKENS: "false"
+      # Mail delivery is not optional here: without it nobody can verify an address or
+      # recover a password. Resend is the configured provider (see docs/deployment.md).
+      MAIL_PROVIDER: ${MAIL_PROVIDER:?set MAIL_PROVIDER=resend in .env}
+      RESEND_API_KEY: ${RESEND_API_KEY:?set RESEND_API_KEY in .env}
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:?set APP_PUBLIC_URL to the public https URL}
+      MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:?set MAIL_FROM_ADDRESS in .env}
+      MAIL_FROM_NAME: ${MAIL_FROM_NAME:-Northstar Paper Trading}
+
+  user-service:
+    <<: *production-environment
+  wallet-service:
+    <<: *production-environment
+  risk-service:
+    <<: *production-environment
+  market-service:
+    <<: *production-environment
+  ticker-service:
+    <<: *production-environment
+  agent-service:
+    <<: *production-environment
+  matching-engine:
+    <<: *production-environment
+  portfolio-service:
+    <<: *production-environment
+  order-service:
+    <<: *production-environment
+  settlement-service:
+    <<: *production-environment
+  ledger-service:
+    <<: *production-environment
+  dashboard-service:
+    <<: *production-environment
+
+  grafana:
+    environment:
+      # The base file defaults this to `admin`. The value must be set, not remembered.
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+
+  frontend:
+    <<: *production-environment
+    build:
+      args:
+        NEXT_PUBLIC_ERROR_REPORT_URL: ${NEXT_PUBLIC_ERROR_REPORT_URL:-}
+    environment:
+      # Read at runtime by instrumentation.ts, so the collector can change without a
+      # rebuild.
+      ERROR_REPORT_URL: ${ERROR_REPORT_URL:-}
+
+  # The public front door. nginx publishes only on 127.0.0.1 and presents a certificate
+  # from the development CA, which no browser trusts and nothing off-host can reach. This
+  # terminates the real certificate and forwards to it over edge_public.
+  tls-proxy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    environment:
+      PUBLIC_HOSTNAME: ${PUBLIC_HOSTNAME:?set PUBLIC_HOSTNAME to the public domain}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL so Let's Encrypt can warn about expiry}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - edge_public
+    depends_on:
+      - nginx
+
+volumes:
+  # Certificates and ACME account state. Losing this volume means re-requesting every
+  # certificate, which is how a deployment hits Let's Encrypt's rate limit.
+  caddy_data:
+  caddy_config:

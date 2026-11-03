@@ -119,6 +119,11 @@ export default function LoginPage() {
         >
           {registering ? "Already have an account? Sign in" : "Create a simulator account"}
         </button>
+
+        <p className="muted" style={{ marginTop: 16, fontSize: 13 }}>
+          Simulated trading only, no real money. By using Northstar you accept the{" "}
+          <Link href="/terms">terms of use</Link> and the <Link href="/privacy">privacy policy</Link>.
+        </p>
       </section>
     </main>
   );

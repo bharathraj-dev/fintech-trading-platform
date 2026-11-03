@@ -260,3 +260,68 @@ jobs:
       - name: Stop the stack
         if: always()
         run: docker compose down -v
+
+  # Deployment reuses the exact image the `stack` job proved, and only after it passed.
+  # The guard is a repository variable rather than a branch alone: a fork or a repo with
+  # no deploy target must stay green instead of failing every push on a missing secret.
+  #
+  # Required repository configuration:
+  #   vars.DEPLOY_HOST      public hostname of the deploy target
+  #   vars.DEPLOY_USER      ssh user that can run docker compose there
+  #   vars.DEPLOY_PATH      checkout directory on that host
+  #   secrets.DEPLOY_SSH_KEY  private key for that user
+  deploy:
+    name: Deploy to the staging host
+    runs-on: ubuntu-latest
+    needs: [images, stack]
+    if: >
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') &&
+      vars.DEPLOY_HOST != ''
+    environment: staging
+    permissions:
+      contents: read
+      packages: read
+    env:
+      IMAGE_REGISTRY: ghcr.io/${{ github.repository }}
+      IMAGE_TAG: ${{ github.sha }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the deploy key
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "${{ vars.DEPLOY_HOST }}" >> ~/.ssh/known_hosts
+
+      # Pulling then starting with --no-build means the host runs the artifact that was
+      # tested, not something it rebuilt from whatever the checkout happened to contain.
+      # `up -d` replaces only the containers whose image digest changed.
+      - name: Pull the published images and restart
+        run: |
+          ssh -i ~/.ssh/deploy_key "${{ vars.DEPLOY_USER }}@${{ vars.DEPLOY_HOST }}" \
+            "cd '${{ vars.DEPLOY_PATH }}' \
+             && IMAGE_REGISTRY='$IMAGE_REGISTRY' IMAGE_TAG='$IMAGE_TAG' \
+                docker compose -f docker-compose.yml -f docker-compose.prod.yml pull \
+             && IMAGE_REGISTRY='$IMAGE_REGISTRY' IMAGE_TAG='$IMAGE_TAG' \
+                docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build --remove-orphans"
+
+      # A successful `up` only means the containers were created. This asks the edge
+      # whether it is actually serving, and fails the deployment if it is not.
+      - name: Verify the edge answers
+        run: |
+          ssh -i ~/.ssh/deploy_key "${{ vars.DEPLOY_USER }}@${{ vars.DEPLOY_HOST }}" \
+            'for attempt in $(seq 1 30); do
+               if curl -fsSk https://localhost:8443/health | grep -q "\"tls\":true"; then
+                 echo "edge healthy after ${attempt} checks"; exit 0
+               fi
+               sleep 5
+             done
+             echo "edge never became healthy" >&2
+             docker compose -f docker-compose.yml -f docker-compose.prod.yml ps >&2
+             exit 1'
+
+      - name: Report the revision that is live
+        run: echo "Deployed ${{ github.repository }}@${{ github.sha }} to ${{ vars.DEPLOY_HOST }}"

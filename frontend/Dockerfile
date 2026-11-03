@@ -21,10 +21,14 @@ ARG NEXT_PUBLIC_GRAPHQL_URL=
 # PostHog, so an image built without a project key ships the console with analytics off.
 ARG NEXT_PUBLIC_POSTHOG_KEY=
 ARG NEXT_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
+# Where the browser posts a failed render. Empty disables reporting entirely, so an image
+# built without a collector behaves exactly as it did before.
+ARG NEXT_PUBLIC_ERROR_REPORT_URL=
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
     NEXT_PUBLIC_GRAPHQL_URL=$NEXT_PUBLIC_GRAPHQL_URL \
     NEXT_PUBLIC_POSTHOG_KEY=$NEXT_PUBLIC_POSTHOG_KEY \
     NEXT_PUBLIC_POSTHOG_HOST=$NEXT_PUBLIC_POSTHOG_HOST \
+    NEXT_PUBLIC_ERROR_REPORT_URL=$NEXT_PUBLIC_ERROR_REPORT_URL \
     NEXT_TELEMETRY_DISABLED=1
 
 COPY --from=deps /app/node_modules ./node_modules

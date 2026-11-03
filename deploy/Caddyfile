@@ -1,0 +1,49 @@
+# Public TLS front door for production.
+#
+# Why this exists at all: the stack's own edge terminates TLS with a certificate issued
+# by a local development CA (`gateway/tls/generate-certs.sh`), and it publishes only on
+# 127.0.0.1. That is the right shape for a laptop and unusable in front of real users,
+# because every browser warns and nothing outside the host can reach it.
+#
+# So the real certificate is obtained here, by Caddy, from Let's Encrypt, and the
+# development-CA hop to nginx stays on a private Docker network where it never touches a
+# network you do not own. This is also why verification is skipped for that one internal
+# hop: the upstream presents a locally-issued certificate on purpose, and trusting a CA
+# you generated on the box adds a file to maintain without adding a guarantee.
+#
+# Set PUBLIC_HOSTNAME and ACME_EMAIL in .env. Ports 80 and 443 must reach this host from
+# the internet for the ACME challenge to complete.
+
+{
+	email {$ACME_EMAIL}
+	# Caddy keeps certificates in /data, which is a named volume in the compose overlay,
+	# so a container rebuild does not re-request them against the rate limit.
+	admin off
+}
+
+{$PUBLIC_HOSTNAME} {
+	encode zstd gzip
+
+	# The edge sets its own security headers; these cover the hop in front of it, which
+	# is the one a browser actually sees.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	reverse_proxy nginx:8443 {
+		transport http {
+			tls
+			tls_insecure_skip_verify
+		}
+		# WebSocket feeds (/ws/market) upgrade through this same proxy.
+		header_up X-Forwarded-Proto https
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}
