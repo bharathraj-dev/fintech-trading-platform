@@ -10,6 +10,8 @@ from database.models import Balance, User, WalletAccount, WalletReservation
 
 from .funding import deposit_funds, list_funding_transactions, list_withdrawals_for_review, review_withdrawal, withdraw_funds
 from .schemas import (
+    AdjustOrderReservationRequest,
+    AdjustOrderReservationResponse,
     AdminCreditRequest,
     CommitReservationRequest,
     ConsumeReservationRequest,
@@ -33,7 +35,12 @@ from .schemas import (
     WithdrawalRequest,
     WithdrawalReviewResponse,
 )
-from .order_reservations import consume_order_reservation, release_order_reservation, reserve_order_funds
+from .order_reservations import (
+    adjust_order_reservation,
+    consume_order_reservation,
+    release_order_reservation,
+    reserve_order_funds,
+)
 from .service import WalletError, commit_reservation, get_balances, release_reservation, reserve_balance
 
 router = APIRouter()
@@ -95,6 +102,7 @@ def _wallet_error(error: WalletError) -> HTTPException:
         "IDEMPOTENCY_CONFLICT": status.HTTP_409_CONFLICT,
         "RESERVATION_EXISTS": status.HTTP_409_CONFLICT,
         "RESERVATION_CLOSED": status.HTTP_409_CONFLICT,
+        "AMEND_BELOW_FILLED": status.HTTP_409_CONFLICT,
         "OVERFILL": status.HTTP_409_CONFLICT,
         "INSUFFICIENT_FUNDS": status.HTTP_409_CONFLICT,
         "PRICE_PROTECTION_BREACH": status.HTTP_409_CONFLICT,
@@ -127,6 +135,33 @@ def reserve_for_order(
                 side=payload.side,
                 base_asset=payload.base_asset,
                 quote_asset=payload.quote_asset,
+                quantity=payload.quantity,
+                reservation_price=payload.reservation_price,
+                idempotency_key=payload.idempotency_key,
+                correlation_id=payload.correlation_id,
+            )
+    except WalletError as error:
+        raise _wallet_error(error) from error
+
+
+@router.post(
+    "/order-reservations/{reservation_id}/adjust",
+    response_model=AdjustOrderReservationResponse,
+)
+def adjust_order_reservation_for_amend(
+    reservation_id: UUID,
+    payload: AdjustOrderReservationRequest,
+    _: None = Depends(require_order_service),
+    session: Session = Depends(_get_session),
+):
+    """Move an existing order's lock to the terms of the order that replaces it."""
+    try:
+        with session.begin():
+            return adjust_order_reservation(
+                session,
+                reservation_id=reservation_id,
+                user_id=payload.account_id,
+                order_id=payload.order_id,
                 quantity=payload.quantity,
                 reservation_price=payload.reservation_price,
                 idempotency_key=payload.idempotency_key,

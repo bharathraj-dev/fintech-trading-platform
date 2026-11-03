@@ -17,6 +17,9 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False
 app = FastAPI(title="Simulated Trading Authentication Service")
 app.state.session_factory = SessionLocal
 app.state.token_manager = TokenManager(settings)
+# Read per request so a deployment can change token lifetimes or the dev-only
+# action-token exposure without a code change.
+app.state.auth_settings = settings
 app.include_router(router)
 
 

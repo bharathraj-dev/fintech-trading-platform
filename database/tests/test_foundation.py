@@ -51,6 +51,8 @@ def test_metadata_contains_phase_3a_tables() -> None:
         "audit_events",
         "user_kyc_submissions",
         "wallet_funding_transactions",
+        "auth_action_tokens",
+        "auth_refresh_tokens",
     }
     assert set(Base.metadata.tables) == expected
     assert MONEY.precision == 24

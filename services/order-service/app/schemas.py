@@ -28,6 +28,21 @@ class OrderCreateRequest(BaseModel):
         return self
 
 
+class OrderAmendRequest(BaseModel):
+    """An amendment only states what changes; everything else is carried over.
+
+    Re-sending the untouched fields would let a client silently rewrite the side or
+    the order type of a live order, neither of which an exchange can honour without
+    cancelling it first.
+    """
+
+    quantity: Decimal = Field(gt=0)
+    limit_price: Decimal | None = Field(default=None, gt=0)
+    stop_price: Decimal | None = Field(default=None, gt=0)
+    time_in_force: Literal["GTC", "IOC", "FOK", "DAY", "gtc", "ioc", "fok", "day"] | None = None
+    idempotency_key: str | None = Field(default=None, max_length=255)
+
+
 class ExecutionFillResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     execution_id: UUID
@@ -55,6 +70,8 @@ class OrderResponse(BaseModel):
     state: str
     risk_decision_id: UUID | None = None
     wallet_reservation_id: UUID | None = None
+    replaces_order_id: UUID | None = None
+    revision: int = 1
     correlation_id: str | None = None
     created_at: datetime
     updated_at: datetime

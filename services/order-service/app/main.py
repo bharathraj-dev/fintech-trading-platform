@@ -49,6 +49,7 @@ app.state.token_manager = TokenVerifier(settings)
 app.state.integration_client = integration_client
 app.state.order_service_token = settings.order_service_token.get_secret_value()
 app.state.require_kyc_for_trading = settings.require_kyc_for_trading
+app.state.enable_risk_check = settings.enable_risk_check
 
 app.include_router(router)
 

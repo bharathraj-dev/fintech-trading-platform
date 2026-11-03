@@ -495,6 +495,209 @@ def consume_order_reservation(
     return _consumption_payload(consumption, reservation, session, correlation_id, False)
 
 
+def adjust_order_reservation(
+    session: Session,
+    *,
+    reservation_id: UUID,
+    user_id: UUID,
+    quantity: Decimal,
+    reservation_price: Decimal | None,
+    idempotency_key: str,
+    correlation_id: str | None,
+    order_id: UUID | None = None,
+) -> dict:
+    """Re-size a live order reservation to the amended order's terms.
+
+    The lock is moved by the difference rather than released and re-taken: a release
+    first would put the trader's own money back in the open pool, where a concurrent
+    order could take it and make the amend fail for funds the trader never spent.
+
+    `quantity` is the amended order's total, so the target is what is still unexecuted:
+    an order that filled two of ten and is amended to twelve must end up reserving ten.
+    A buy re-prices the whole remaining lock rather than only the quantity change,
+    because a higher limit price needs more quote currency for the shares already held.
+    """
+    if not quantity.is_finite() or quantity <= ZERO:
+        raise WalletError("INVALID_RESERVATION", "Amended quantity must be a positive finite decimal")
+    if reservation_price is not None and not reservation_price.is_finite():
+        raise WalletError("INVALID_RESERVATION", "Reservation price must be a finite decimal")
+    quantity = _amount(quantity)
+    if quantity <= ZERO:
+        raise WalletError("INVALID_RESERVATION", "Amended quantity rounds to zero")
+    if reservation_price is not None and reservation_price <= ZERO:
+        raise WalletError("INVALID_RESERVATION", "Reservation price must be positive")
+    padded_price = _amount(reservation_price, ROUND_CEILING) if reservation_price is not None else None
+
+    request_hash = _hash(
+        {
+            "reservation_id": reservation_id,
+            "user_id": user_id,
+            "quantity": quantity,
+            "reservation_price": reservation_price,
+            "order_id": order_id,
+        }
+    )
+    scope = "wallet.order_reservation.adjust"
+    _lock(session, f"wallet.adjust:{user_id}:{idempotency_key}", f"wallet.reservation:{reservation_id}")
+    existing_key = session.scalar(
+        select(IdempotencyKey).where(
+            IdempotencyKey.user_id == user_id,
+            IdempotencyKey.scope == scope,
+            IdempotencyKey.key == idempotency_key,
+        )
+    )
+    if existing_key is not None:
+        if existing_key.request_hash != request_hash:
+            raise WalletError("IDEMPOTENCY_CONFLICT", "Adjust key was reused with different details")
+        if existing_key.response_body is None:
+            raise WalletError("IDEMPOTENCY_CONFLICT", "Adjust key has no stored response")
+        return existing_key.response_body
+
+    reservation = session.scalar(
+        select(WalletReservation)
+        .where(WalletReservation.id == reservation_id, WalletReservation.user_id == user_id)
+        .with_for_update()
+    )
+    if reservation is None or reservation.side not in {"buy", "sell"}:
+        raise WalletError("RESERVATION_NOT_FOUND", "Order reservation does not belong to this account")
+    if reservation.state not in {"reserved", "partially_consumed"}:
+        raise WalletError("RESERVATION_CLOSED", "Order reservation is no longer amendable")
+    if reservation.original_quantity is None or reservation.remaining_quantity is None:
+        raise WalletError("INVALID_RESERVATION", "Reservation has no quantity to amend")
+    if reservation.side == "buy" and padded_price is None:
+        raise WalletError("INVALID_RESERVATION", "BUY reservation requires a positive protection price")
+    if reservation.side == "sell" and padded_price is not None:
+        raise WalletError("INVALID_RESERVATION", "SELL reservation must reserve base quantity")
+
+    consumed_quantity = reservation.original_quantity - reservation.remaining_quantity
+    if quantity <= consumed_quantity:
+        raise WalletError(
+            "AMEND_BELOW_FILLED",
+            f"Order already executed {consumed_quantity}; an amended quantity must exceed it",
+        )
+    new_remaining_quantity = _amount(quantity - consumed_quantity)
+    required_amount = (
+        _amount(new_remaining_quantity * padded_price, ROUND_CEILING)
+        if padded_price is not None
+        else new_remaining_quantity
+    )
+    if required_amount <= ZERO:
+        raise WalletError("INVALID_RESERVATION", "Amended reservation rounds to zero")
+
+    account = session.get(WalletAccount, reservation.wallet_account_id)
+    if account is None or account.user_id != user_id:
+        raise WalletError("INVALID_RESERVATION", "Reservation wallet subaccount is unavailable")
+
+    delta = required_amount - reservation.remaining_amount
+    if delta > ZERO:
+        result = session.execute(
+            update(Balance)
+            .where(Balance.wallet_account_id == account.id, Balance.available >= delta)
+            .values(
+                available=Balance.available - delta,
+                locked=Balance.locked + delta,
+                version=Balance.version + 1,
+                updated_at=datetime.now(timezone.utc),
+            )
+            .returning(Balance.available, Balance.locked)
+        ).first()
+        if result is None:
+            raise WalletError(
+                "INSUFFICIENT_FUNDS",
+                f"Amending this order needs {delta} more available {account.asset}",
+            )
+        _post_pair(
+            session,
+            account.asset,
+            f"system:locked:{account.asset}",
+            "liability",
+            f"user:{user_id}:{account.asset}:available",
+            "asset",
+            delta,
+            "order_reservation_adjust",
+            reservation.id,
+            correlation_id,
+        )
+    elif delta < ZERO:
+        released = -delta
+        result = session.execute(
+            update(Balance)
+            .where(Balance.wallet_account_id == account.id, Balance.locked >= released)
+            .values(
+                available=Balance.available + released,
+                locked=Balance.locked - released,
+                version=Balance.version + 1,
+                updated_at=datetime.now(timezone.utc),
+            )
+            .returning(Balance.available, Balance.locked)
+        ).first()
+        if result is None:
+            raise WalletError("RELEASE_FAILED", "Locked reservation balance is insufficient")
+        _post_pair(
+            session,
+            account.asset,
+            f"user:{user_id}:{account.asset}:available",
+            "asset",
+            f"system:locked:{account.asset}",
+            "liability",
+            released,
+            "order_reservation_adjust",
+            reservation.id,
+            correlation_id,
+        )
+
+    consumed_amount = reservation.original_amount - reservation.remaining_amount
+    previous_quantity = reservation.original_quantity
+    previous_amount = reservation.remaining_amount
+    if order_id is not None:
+        reservation.order_id = order_id
+    reservation.original_quantity = quantity
+    reservation.remaining_quantity = new_remaining_quantity
+    reservation.original_amount = required_amount + consumed_amount
+    reservation.remaining_amount = required_amount
+    reservation.reservation_price = padded_price
+    reservation.updated_at = datetime.now(timezone.utc)
+
+    payload = _reservation_payload(reservation, False, correlation_id)
+    payload["delta_amount"] = delta
+    payload["balance"] = _balance_response(session, account)
+    record_audit(
+        session,
+        "wallet.reservation_adjusted",
+        actor_user_id=user_id,
+        resource_type="wallet_reservation",
+        resource_id=reservation.id,
+        correlation_id=correlation_id,
+        metadata={
+            "quantity_before": str(previous_quantity),
+            "quantity_after": str(quantity),
+            "remaining_quantity": str(new_remaining_quantity),
+            "amount_before": str(previous_amount),
+            "amount_after": str(required_amount),
+            "delta_amount": str(delta),
+            "asset": account.asset,
+        },
+    )
+    # JSONB takes no Decimal, and a replay has to answer with the same shape the
+    # first call did, so the stored copy is stringified field by field.
+    session.add(
+        IdempotencyKey(
+            id=uuid4(),
+            user_id=user_id,
+            scope=scope,
+            key=idempotency_key,
+            request_hash=request_hash,
+            response_status=200,
+            response_body={
+                key: str(value) if isinstance(value, Decimal) else value
+                for key, value in {**payload, "delta_amount": delta}.items()
+            },
+        )
+    )
+    session.flush()
+    return payload
+
+
 def release_order_reservation(
     session: Session,
     *,

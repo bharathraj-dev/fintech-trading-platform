@@ -133,6 +133,29 @@ class OrderReservationResponse(BaseModel):
     correlation_id: str | None = None
 
 
+class AdjustOrderReservationRequest(BaseModel):
+    account_id: UUID
+    # The order that now owns the lock. Re-pointing it keeps wallet_reservations.order_id
+    # honest: after an amend there is exactly one live order holding the funds.
+    order_id: UUID | None = None
+    quantity: Decimal = Field(gt=0)
+    reservation_price: Decimal | None = Field(default=None, gt=0)
+    idempotency_key: str = Field(min_length=1, max_length=255)
+    correlation_id: str | None = None
+
+    @model_validator(mode="after")
+    def validate_values(self):
+        if not self.quantity.is_finite() or (self.reservation_price is not None and not self.reservation_price.is_finite()):
+            raise ValueError("Amendment values must be finite decimals")
+        return self
+
+
+class AdjustOrderReservationResponse(OrderReservationResponse):
+    # Positive moved more money into the lock, negative refunded the excess.
+    delta_amount: Decimal
+    balance: BalanceResponse
+
+
 class ConsumeReservationRequest(BaseModel):
     execution_id: UUID
     executed_quantity: Decimal = Field(gt=0)

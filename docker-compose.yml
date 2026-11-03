@@ -47,6 +47,8 @@ services:
       - postgres_data:/var/lib/postgresql/data
     expose:
       - "5432"
+    ports:
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB" ]
       interval: 10s
@@ -104,6 +106,10 @@ services:
       JWT_PUBLIC_KEY_FILE: /keys/public.pem
       JWT_ISSUER: fintech-trading-platform
       JWT_AUDIENCE: fintech-trading-platform-client
+      # Nothing in this stack can send mail, so reset and verification links are
+      # handed back in the response instead. Local development only: it puts a live
+      # credential into the browser's network log.
+      AUTH_EXPOSE_ACTION_TOKENS: "true"
     depends_on:
       database-migrations:
         condition: service_completed_successfully

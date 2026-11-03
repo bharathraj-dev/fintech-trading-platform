@@ -25,6 +25,9 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(24), nullable=False, server_default="trader")
     kyc_status: Mapped[str] = mapped_column(String(24), nullable=False, server_default="unverified")
     kyc_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # NULL means the address was never proven. Registration does not block on it;
+    # the flag exists so a password reset can be sent only to a verified mailbox.
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     __table_args__ = (
@@ -56,6 +59,56 @@ class AuthSession(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (Index("ix_auth_sessions_user_id", "user_id"), CheckConstraint("expires_at > issued_at", name="ck_auth_sessions_expiry"))
+
+
+class AuthRefreshToken(Base):
+    """One rotating refresh credential per session.
+
+    Only the digest is stored: the plaintext is returned to the client once and
+    never leaves it. A token that is presented twice is either a retry (the
+    replacement is still the only live token) or a stolen copy, so a replay
+    revokes the whole `session_id` family rather than answering with a new one.
+    """
+
+    __tablename__ = "auth_refresh_tokens"
+    id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    session_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), ForeignKey("auth_sessions.id", ondelete="CASCADE"), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    replaced_by: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    __table_args__ = (
+        CheckConstraint("expires_at > issued_at", name="ck_auth_refresh_tokens_expiry"),
+        Index("ix_auth_refresh_tokens_user", "user_id"),
+        Index("ix_auth_refresh_tokens_session", "session_id"),
+    )
+
+
+class AuthActionToken(Base):
+    """A single-use token for password reset or email verification.
+
+    Same rule as the refresh token: the row holds a digest, so a leaked backup
+    cannot be turned into working reset links. Consumption is a timestamp rather
+    than a delete so a replay can be told apart from an unknown token.
+    """
+
+    __tablename__ = "auth_action_tokens"
+    id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    purpose: Mapped[str] = mapped_column(String(24), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    __table_args__ = (
+        CheckConstraint(
+            "purpose IN ('password_reset', 'email_verification')",
+            name="ck_auth_action_tokens_purpose",
+        ),
+        Index("ix_auth_action_tokens_user_purpose", "user_id", "purpose"),
+    )
 
 
 class UserKycSubmission(Base):
@@ -299,10 +352,18 @@ class Order(Base):
     risk_decision_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True), ForeignKey("risk_decisions.id"), unique=True)
     wallet_reservation_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
     state: Mapped[str] = mapped_column(String(24), nullable=False)
+    # An amend is a new order that points at the one it replaced, so the fills and
+    # the audit trail of the original stay attached to the original.
+    replaces_order_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True), ForeignKey("orders.id"))
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     correlation_id: Mapped[str | None] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    __table_args__ = (UniqueConstraint("user_id", "client_order_id", name="uq_orders_user_client_order"), CheckConstraint("quantity > 0", name="ck_orders_quantity"),)
+    __table_args__ = (
+        UniqueConstraint("user_id", "client_order_id", name="uq_orders_user_client_order"),
+        CheckConstraint("quantity > 0", name="ck_orders_quantity"),
+        CheckConstraint("revision >= 1", name="ck_orders_revision"),
+    )
 
 
 class Execution(Base):

@@ -23,6 +23,15 @@ class ServiceSettings(BaseSettings):
     jwt_issuer: str = Field(default="fintech-trading-platform", min_length=1)
     jwt_audience: str = Field(default="fintech-trading-platform-client", min_length=1)
     jwt_access_token_ttl_seconds: int = Field(default=900, ge=60, le=3600)
+    # A refresh token outlives the fifteen-minute access token it replaces; thirty
+    # days is the window a closed browser is allowed to reopen inside.
+    jwt_refresh_token_ttl_seconds: int = Field(default=2_592_000, ge=3600, le=7_776_000)
+    auth_reset_token_ttl_seconds: int = Field(default=3600, ge=300, le=86_400)
+    auth_verification_token_ttl_seconds: int = Field(default=86_400, ge=300, le=604_800)
+    # No mail transport exists in this deployment, so a reset or verification token
+    # can only reach its owner if the caller is handed it in the response. That is
+    # fine on a laptop and is a credential leak anywhere else, hence the flag.
+    auth_expose_action_tokens: bool = False
     auth_allow_ephemeral_keys: bool = False
     order_service_token: SecretStr | None = None
     require_kyc_for_trading: bool = False
