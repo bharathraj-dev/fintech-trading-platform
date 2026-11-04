@@ -190,6 +190,32 @@ role from the user row on every request, so demotion takes effect immediately.
 ### `PATCH /api/users/me`
 
 Accepts `display_name` and/or `email`. `409` if the email is already used by another account.
+Changing the address clears `email_verified_at`: verification is a statement about a mailbox, and
+the new one has not been proven.
+
+### `DELETE /api/users/me`
+
+```json
+{ "password": "…" }
+```
+
+`204`. Required by both app stores, and the erasure is a legal obligation in the markets they
+sell in. The password is re-entered because a borrowed session must not be enough to erase an
+account; a mismatch answers `400` with `INVALID_PASSWORD` and changes nothing.
+
+The row survives — `audit_events.actor_user_id` references it and that table is append-only — so
+deletion closes the account (`status = closed`), replaces the email and username with
+`deleted_<uuid>` placeholders that free the originals for reuse, deletes the credential and
+revokes every session, refresh token and pending action token in the same transaction. Balances
+and ledger entries are kept: reversing settled double-entry rows would break the invariant that
+debits equal credits. The caller's access token stops working on its next request because the
+session it names is revoked.
+
+Open orders are cancelled first. user-service asks order-service to cancel every resting order
+through `POST /api/orders/internal/cancel-open`, and only closes the account once all of them have
+left the book. If order-service is unreachable or reports an order it could not cancel, the response
+is `503` `ORDER_CANCELLATION_FAILED` and nothing is erased: the account stays open so the caller can
+retry. The `account_deletion` audit row records `open_orders_cancelled`.
 
 ### `GET /api/users/me/kyc`
 
@@ -223,6 +249,56 @@ returned in full — only the last four characters.
 
 `status` ∈ `verified | rejected`. Updates the submission and the user's `kyc_status`.
 `409` `KYC_NO_PENDING_SUBMISSION` when there is nothing to review.
+
+### `POST /api/users/kyc/webhook` — provider callback
+
+Not browser-authenticated. The caller is the verification provider, authenticated by
+`X-KYC-Signature: <hex HMAC-SHA256 of the raw body>` (an optional `sha256=` prefix is accepted) using
+`KYC_WEBHOOK_SECRET`. The body is:
+
+```json
+{ "submission_id": "…", "status": "verified", "reason": "documents match" }
+```
+
+`submission_id` is the id returned by `POST /api/users/me/kyc`. A retried callback for an already
+decided submission returns `{ "status": "already_decided" }` and writes no second audit row. `400`
+`KYC_INVALID_CALLBACK` for a bad signature or body; `404` `KYC_SUBMISSION_NOT_FOUND` for an unknown id.
+
+### `GET /api/users/admin/kyc-submissions?status=pending&limit=50&offset=0` — operator
+
+The review queue, newest first. `status` also accepts `all`; the item includes the user's username,
+email and account status next to the submission, so the console can act without a second lookup.
+Document numbers are still reduced to `document_last4`.
+
+### `POST /api/users/admin/kyc-submissions/{user_id}` — operator
+
+Same body and effect as the internal review endpoint, but authorised by the operator's admin token
+instead of `X-Internal-Service-Token`. The audit row names the operator as `actor_user_id`.
+
+With `KYC_PROVIDER=manual` (the default) submissions wait for one of these review calls. With
+`KYC_PROVIDER=webhook` the submission is also posted to `KYC_ENDPOINT` (bearer `KYC_API_KEY`) and the
+signed callback above decides it; manual review remains available as a fallback.
+
+### `GET /api/users/me/notifications?limit=30&before=` — authenticated
+
+The caller's activity feed. Rows are derived from `audit_events`, not stored separately: order,
+funding and KYC events already name the acting user, and an operator's withdrawal decision names
+the subject in `metadata.subject_user_id`. Only user-facing event types are returned; internal
+reconciliation and risk rows are filtered out.
+
+```json
+{
+  "notifications": [
+    { "id": "…", "event_type": "wallet.fill_settled", "title": "Order filled",
+      "message": "Fill settled: sell 2 at 101.25.", "result": "success",
+      "resource_type": "execution", "resource_id": "…", "created_at": "…" }
+  ],
+  "next_before": "…"
+}
+```
+
+Pass `next_before` back as `before` to page older rows. The feed carries no read/unread state;
+the console keeps the last-seen timestamp locally.
 
 ### `GET /api/users/admin/audit-events?event_type=&actor_user_id=&limit=100&offset=0` — operator
 
@@ -433,6 +509,20 @@ order as live for up to one interval after the book closed it.
 Cancels in the matching engine, releases the wallet reservation, and marks the order `cancelled`.
 `400` when the order is already `filled`, `cancelled`, `rejected` or `expired`.
 
+### `POST /api/orders/internal/cancel-open` — internal
+
+```json
+{ "user_id": "…" }
+```
+
+Cancels every `accepted` / `partially_filled` order belonging to the account. Used by
+`DELETE /api/users/me`, because the account owner is about to lose the ability to cancel anything.
+Requires `X-Internal-Service-Token`; Kong routes the prefix but a browser has no token.
+
+`200` → `{ "user_id": "…", "cancelled": [order_id], "failed": [{ "order_id", "code", "message" }] }`.
+A non-empty `failed` means the caller must not consider the account emptied; the orders that did
+cancel have already committed, so retrying is safe and only the remainder is attempted.
+
 ### `POST /api/orders/{order_id}/amend`
 
 ```json
@@ -589,6 +679,12 @@ Suspended (`status != active`) accounts are always rejected with `403 ACCOUNT_IN
 | `MAXIMUM_WITHDRAWAL_AMOUNT` | wallet | `1000000` | Per-withdrawal cap |
 | `WITHDRAWAL_APPROVAL_THRESHOLD` | wallet | `0` | Withdrawals at or above this amount wait for an operator (`0` reviews every withdrawal) |
 | `REQUIRE_KYC_FOR_TRADING` | order, wallet, user | `false` | Enforce verified KYC before trading |
+| `ORDER_SERVICE_URL` | user | `http://order-service:8000` | Where account deletion asks for resting orders to be cancelled |
+| `ORDER_SERVICE_TIMEOUT_SECONDS` | user | `10` | Timeout for that call |
+| `KYC_PROVIDER` | user | `manual` | `manual` queues for an operator; `webhook` forwards to `KYC_ENDPOINT` |
+| `KYC_ENDPOINT` / `KYC_API_KEY` | user | — | Adapter URL and bearer key used when `KYC_PROVIDER=webhook` |
+| `KYC_WEBHOOK_SECRET` | user | — | HMAC-SHA256 key for `X-KYC-Signature` callbacks |
+| `KYC_TIMEOUT_SECONDS` | user | `10` | Provider request timeout |
 | `JWT_PRIVATE_KEY_FILE` / `JWT_PUBLIC_KEY_FILE` | services | — | RS256 key pair mounted from `auth-key-init` |
 | `JWT_ACCESS_TOKEN_TTL_SECONDS` | auth | `900` | Access-token lifetime |
 | `WALLET_SERVICE_URL` | order | `http://wallet-service:8000` | Wallet base URL |

@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { Button } from "./ui/Button";
 
-const links = [["/dashboard", "Dashboard"], ["/markets", "Markets"], ["/history", "History"], ["/orders", "Orders"], ["/portfolio", "Portfolio"], ["/funding", "Funding"], ["/learn", "Learn"], ["/assistant", "Assistant"], ["/account", "Account"]];
+const links = [["/dashboard", "Dashboard"], ["/markets", "Markets"], ["/history", "History"], ["/orders", "Orders"], ["/portfolio", "Portfolio"], ["/funding", "Funding"], ["/notifications", "Notifications"], ["/learn", "Learn"], ["/assistant", "Assistant"], ["/account", "Account"]];
 
 export function AppShell({ children }: { children: ReactNode }) {
     const pathname = usePathname();

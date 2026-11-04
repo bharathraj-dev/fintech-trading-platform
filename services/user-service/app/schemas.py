@@ -125,6 +125,44 @@ class KycStatusResponse(BaseModel):
     submission: KycSubmissionResponse | None = None
 
 
+class NotificationItem(BaseModel):
+    id: UUID
+    event_type: str
+    title: str
+    message: str
+    result: str
+    resource_type: str | None = None
+    resource_id: str | None = None
+    created_at: datetime
+
+
+class NotificationFeed(BaseModel):
+    notifications: list[NotificationItem]
+    next_before: datetime | None = None
+
+
+class KycQueueItem(BaseModel):
+    """A submission plus the identity an operator needs to act on it.
+
+    The queue is joined to the user row on purpose: an operator reviewing documents
+    should not have to cross-reference a UUID to know whose application it is.
+    """
+
+    id: UUID
+    user_id: UUID
+    username: str
+    email: EmailStr
+    user_status: str
+    legal_name: str
+    country: str
+    document_type: str
+    document_last4: str
+    status: str
+    reviewer_note: str | None = None
+    submitted_at: datetime
+    reviewed_at: datetime | None = None
+
+
 class KycReviewRequest(BaseModel):
     status: Literal["verified", "rejected"]
     reviewer_note: str | None = Field(default=None, max_length=1000)

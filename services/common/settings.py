@@ -45,7 +45,20 @@ class ServiceSettings(BaseSettings):
     app_public_url: str = Field(default="http://localhost:3000", min_length=1)
     auth_allow_ephemeral_keys: bool = False
     order_service_token: SecretStr | None = None
+    # Account deletion asks order-service to cancel the account's resting orders. The
+    # default is the Compose service name; a deployment that splits the services sets
+    # the address it can actually reach.
+    order_service_url: str = Field(default="http://order-service:8000", min_length=1)
+    order_service_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
     require_kyc_for_trading: bool = False
+    # Outbound identity verification. 'manual' queues a submission for the admin
+    # console. 'webhook' posts it to KYC_ENDPOINT and accepts signed callbacks; the
+    # endpoint is expected to be an adapter in front of a vendor, not a vendor URL.
+    kyc_provider: str = Field(default="manual", min_length=1, max_length=20)
+    kyc_endpoint: str | None = None
+    kyc_api_key: SecretStr | None = None
+    kyc_webhook_secret: SecretStr | None = None
+    kyc_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
 
     @field_validator("database_url")
     @classmethod
@@ -68,6 +81,32 @@ class ServiceSettings(BaseSettings):
         normalized = value.strip().rstrip("/")
         if not normalized.startswith(("http://", "https://")):
             raise ValueError("APP_PUBLIC_URL must be an absolute http(s) URL")
+        return normalized
+
+    @field_validator("order_service_url")
+    @classmethod
+    def validate_order_service_url(cls, value: str) -> str:
+        normalized = value.strip().rstrip("/")
+        if not normalized.startswith(("http://", "https://")):
+            raise ValueError("ORDER_SERVICE_URL must be an absolute http(s) URL")
+        return normalized
+
+    @field_validator("kyc_provider")
+    @classmethod
+    def validate_kyc_provider(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in {"manual", "webhook"}:
+            raise ValueError("KYC_PROVIDER must be 'manual' or 'webhook'")
+        return normalized
+
+    @field_validator("kyc_endpoint")
+    @classmethod
+    def validate_kyc_endpoint(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip().rstrip("/")
+        if not normalized.startswith(("http://", "https://")):
+            raise ValueError("KYC_ENDPOINT must be an absolute http(s) URL")
         return normalized
 
 

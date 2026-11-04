@@ -1,13 +1,16 @@
+import logging
 from datetime import datetime, timezone
 from hmac import compare_digest
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
-from sqlalchemy import desc, select, update
+from fastapi import BackgroundTasks, APIRouter, Depends, Header, HTTPException, Query, Request, status
+from sqlalchemy import and_, desc, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from common.auth import get_admin_user, get_authenticated_user
+from common.kyc import KycApplication, KycProvider, KycWebhookError
+from common.notifications import SUBJECT_EVENT_TYPES, USER_EVENT_TYPES, build_notification
 from database.models import (
     AuditEvent,
     AuthActionToken,
@@ -19,18 +22,25 @@ from database.models import (
 )
 
 from .schemas import (
+    KYC_STATUSES,
     AccountDeletionRequest,
     AuditEventResponse,
+    KycQueueItem,
     KycReviewRequest,
     KycReviewResponse,
     KycStatusResponse,
     KycSubmissionRequest,
     KycSubmissionResponse,
+    NotificationFeed,
+    NotificationItem,
     PasswordChangeRequest,
     ProfileUpdateRequest,
     UserResponse,
 )
+from .orders import OrderCancellationError
 from .security import hash_password, verify_password
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
@@ -77,6 +87,54 @@ def _latest_submission(session: Session, user_id: UUID) -> UserKycSubmission | N
         .order_by(desc(UserKycSubmission.submitted_at))
         .limit(1)
     )
+
+
+def get_kyc_provider(request: Request) -> KycProvider:
+    return request.app.state.kyc_provider
+
+
+def _submit_to_provider(provider: KycProvider, application: KycApplication) -> None:
+    """Forward a stored submission without letting a provider outage fail the request.
+
+    The row is already pending and the operator queue still works, so a network
+    failure is a delayed verification rather than a lost application.
+    """
+    try:
+        provider.submit(application)
+    except Exception:
+        logger.exception("could not submit KYC application %s to provider", application.submission_id)
+
+
+def _apply_review(
+    session: Session,
+    record: User,
+    submission: UserKycSubmission,
+    *,
+    decision: str,
+    note: str | None,
+    actor_user_id: UUID | None,
+) -> UserKycSubmission:
+    now = datetime.now(timezone.utc)
+    submission.status = decision
+    submission.reviewer_note = note
+    submission.reviewed_at = now
+    record.kyc_status = decision
+    record.kyc_updated_at = now
+    record.updated_at = now
+    session.add(
+        AuditEvent(
+            id=uuid4(),
+            event_type="kyc_review",
+            actor_user_id=actor_user_id,
+            resource_type="user",
+            resource_id=str(record.id),
+            result="success",
+            metadata_json={"decision": decision, "reviewer_note": note},
+        )
+    )
+    session.commit()
+    session.refresh(submission)
+    return submission
 
 
 @router.get("/me", response_model=UserResponse)
@@ -175,8 +233,71 @@ def change_password(
 
 
 
+@router.get("/me/notifications", response_model=NotificationFeed)
+def list_notifications(
+    limit: int = Query(default=30, ge=1, le=100),
+    before: datetime | None = Query(default=None),
+    user: User = Depends(get_authenticated_user),
+    session: Session = Depends(get_session),
+) -> NotificationFeed:
+    """The caller's activity feed, derived from the audit log.
+
+    Order, funding and KYC events already name the acting user, and a withdrawal
+    decision names the subject in its metadata, so no second delivery table is
+    needed. ``before`` is the ``next_before`` cursor from the previous page.
+    """
+    stmt = (
+        select(AuditEvent)
+        .where(
+            or_(
+                and_(
+                    AuditEvent.actor_user_id == user.id,
+                    AuditEvent.event_type.in_(USER_EVENT_TYPES),
+                ),
+                and_(
+                    AuditEvent.event_type.in_(SUBJECT_EVENT_TYPES),
+                    AuditEvent.metadata_json["subject_user_id"].astext == str(user.id),
+                ),
+            )
+        )
+        .order_by(desc(AuditEvent.created_at), desc(AuditEvent.id))
+        .limit(limit)
+    )
+    if before is not None:
+        stmt = stmt.where(AuditEvent.created_at < before)
+
+    items: list[NotificationItem] = []
+    for event in session.scalars(stmt):
+        notification = build_notification(
+            event.event_type,
+            metadata=event.metadata_json,
+            result=event.result,
+            resource_type=event.resource_type,
+            resource_id=event.resource_id,
+            created_at=event.created_at,
+        )
+        if notification is None:
+            continue
+        items.append(
+            NotificationItem(
+                id=event.id,
+                event_type=notification.event_type,
+                title=notification.title,
+                message=notification.message,
+                result=notification.result,
+                resource_type=notification.resource_type,
+                resource_id=notification.resource_id,
+                created_at=notification.created_at,
+            )
+        )
+
+    next_before = items[-1].created_at if len(items) == limit else None
+    return NotificationFeed(notifications=items, next_before=next_before)
+
+
 @router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
 def delete_account(
+    request: Request,
     payload: AccountDeletionRequest,
     user: User = Depends(get_authenticated_user),
     session: Session = Depends(get_session),
@@ -199,6 +320,11 @@ def delete_account(
     ledger to erase a paper account would break the invariant that debits equal credits
     for every journal already written, and the money here is simulated. The remaining
     row is an opaque id that the audit trail can still resolve.
+
+    Resting orders are cancelled first, through order-service. Leaving one live would
+    let it fill against a closed account, which the settlement path has no answer for.
+    If the cancellation fails the account stays open: the caller can retry, and an
+    account that cannot be emptied is not one this service can safely close.
     """
     record = session.get(User, user.id)
     credential = session.scalar(select(UserCredential).where(UserCredential.user_id == user.id))
@@ -208,8 +334,28 @@ def delete_account(
             detail={"code": "INVALID_PASSWORD", "message": "Password is incorrect"},
         )
 
+    cancel_open_orders = getattr(request.app.state, "cancel_open_orders", None)
+    if cancel_open_orders is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "ORDER_CANCELLATION_UNAVAILABLE",
+                "message": "Order service is not configured, so open orders cannot be cancelled",
+            },
+        )
+    try:
+        cancelled_orders = cancel_open_orders(user_id=record.id)
+    except OrderCancellationError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "ORDER_CANCELLATION_FAILED", "message": str(error)},
+        ) from error
+
     now = datetime.now(timezone.utc)
-    placeholder = f"deleted-{record.id.hex}"
+    # `ck_users_username_format` allows only lowercase letters, digits and underscores,
+    # so the placeholder has to use `_`. A hyphen here made every deletion fail on a
+    # migrated database with a check violation instead of erasing anything.
+    placeholder = f"deleted_{record.id.hex}"
     # Every live credential dies before the row is scarred: revoked sessions stop the
     # access tokens on their next request, and the spent refresh and action tokens stop
     # anything from being revived or a stale reset link from resurrecting the address.
@@ -243,7 +389,11 @@ def delete_account(
             resource_type="user",
             resource_id=str(record.id),
             result="success",
-            metadata_json={"balances_retained": True, "ledger_retained": True},
+            metadata_json={
+                "balances_retained": True,
+                "ledger_retained": True,
+                "open_orders_cancelled": cancelled_orders,
+            },
         )
     )
     session.commit()
@@ -266,8 +416,10 @@ def get_kyc_status(
 @router.post("/me/kyc", response_model=KycStatusResponse, status_code=status.HTTP_201_CREATED)
 def submit_kyc(
     payload: KycSubmissionRequest,
+    background: BackgroundTasks,
     user: User = Depends(get_authenticated_user),
     session: Session = Depends(get_session),
+    provider: KycProvider = Depends(get_kyc_provider),
 ) -> KycStatusResponse:
     record = session.get(User, user.id)
     if record is None:
@@ -313,11 +465,82 @@ def submit_kyc(
     )
     session.commit()
     session.refresh(submission)
+    background.add_task(
+        _submit_to_provider,
+        provider,
+        KycApplication(
+            submission_id=str(submission.id),
+            user_id=str(record.id),
+            legal_name=submission.legal_name,
+            date_of_birth=submission.date_of_birth.isoformat(),
+            country=submission.country,
+            document_type=submission.document_type,
+            document_number=submission.document_number,
+        ),
+    )
     return KycStatusResponse(
         user_id=record.id,
         kyc_status=record.kyc_status,
         submission=_submission_to_response(submission),
     )
+
+
+@router.post("/kyc/webhook", status_code=status.HTTP_202_ACCEPTED)
+async def kyc_webhook(
+    request: Request,
+    x_kyc_signature: str | None = Header(default=None, alias="X-KYC-Signature"),
+    session: Session = Depends(get_session),
+    provider: KycProvider = Depends(get_kyc_provider),
+) -> dict:
+    """Accept a signed decision from the verification provider.
+
+    This endpoint is intentionally outside the browser auth boundary: the caller is
+    the provider, authenticated by the HMAC over the raw body. A malformed or forged
+    callback is rejected before the submission is looked up.
+    """
+    body = await request.body()
+    try:
+        decision = provider.parse_webhook(body, x_kyc_signature)
+    except KycWebhookError as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "KYC_INVALID_CALLBACK", "message": str(error)},
+        ) from None
+    if decision is None:
+        return {"status": "ignored"}
+
+    try:
+        submission_id = UUID(decision.submission_id)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "KYC_INVALID_CALLBACK", "message": "submission_id is not a UUID"},
+        ) from None
+
+    submission = session.get(UserKycSubmission, submission_id)
+    if submission is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "KYC_SUBMISSION_NOT_FOUND", "message": "Unknown submission"},
+        )
+    record = session.get(User, submission.user_id)
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+    # A retried callback must not reopen a decided submission or write a second audit
+    # row. Providers retry on a timeout, so this is the normal path, not an edge case.
+    if submission.status != "pending":
+        return {"status": "already_decided", "kyc_status": submission.status}
+
+    _apply_review(
+        session,
+        record,
+        submission,
+        decision=decision.status,
+        note=decision.reason,
+        actor_user_id=None,
+    )
+    return {"status": "applied", "kyc_status": decision.status}
 
 
 @router.post("/{user_id}/kyc/review", response_model=KycReviewResponse)
@@ -338,26 +561,94 @@ def review_kyc(
             detail={"code": "KYC_NO_PENDING_SUBMISSION", "message": "No pending KYC submission to review"},
         )
 
-    now = datetime.now(timezone.utc)
-    submission.status = payload.status
-    submission.reviewer_note = payload.reviewer_note
-    submission.reviewed_at = now
-    record.kyc_status = payload.status
-    record.kyc_updated_at = now
-    record.updated_at = now
-    session.add(
-        AuditEvent(
-            id=uuid4(),
-            event_type="kyc_review",
-            actor_user_id=None,
-            resource_type="user",
-            resource_id=str(record.id),
-            result="success",
-            metadata_json={"decision": payload.status, "reviewer_note": payload.reviewer_note},
-        )
+    submission = _apply_review(
+        session,
+        record,
+        submission,
+        decision=payload.status,
+        note=payload.reviewer_note,
+        actor_user_id=None,
     )
-    session.commit()
-    session.refresh(submission)
+    return KycReviewResponse(
+        user_id=record.id,
+        kyc_status=record.kyc_status,
+        submission=_submission_to_response(submission),
+    )
+
+
+@router.get("/admin/kyc-submissions", response_model=list[KycQueueItem])
+def list_kyc_submissions(
+    status_filter: str = Query(default="pending", alias="status"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    _: User = Depends(get_admin_user),
+    session: Session = Depends(get_session),
+) -> list[KycQueueItem]:
+    """The operator queue. ``status=all`` returns decided submissions too."""
+    normalized = status_filter.strip().lower()
+    if normalized != "all" and normalized not in KYC_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "INVALID_KYC_STATUS", "message": "Unknown KYC status filter"},
+        )
+
+    stmt = (
+        select(UserKycSubmission, User)
+        .join(User, User.id == UserKycSubmission.user_id)
+        .order_by(desc(UserKycSubmission.submitted_at))
+        .limit(limit)
+        .offset(offset)
+    )
+    if normalized != "all":
+        stmt = stmt.where(UserKycSubmission.status == normalized)
+
+    return [
+        KycQueueItem(
+            id=submission.id,
+            user_id=submission.user_id,
+            username=record.username,
+            email=record.email,
+            user_status=record.status,
+            legal_name=submission.legal_name,
+            country=submission.country,
+            document_type=submission.document_type,
+            document_last4=submission.document_number[-4:],
+            status=submission.status,
+            reviewer_note=submission.reviewer_note,
+            submitted_at=submission.submitted_at,
+            reviewed_at=submission.reviewed_at,
+        )
+        for submission, record in session.execute(stmt)
+    ]
+
+
+@router.post("/admin/kyc-submissions/{user_id}", response_model=KycReviewResponse)
+def review_kyc_as_admin(
+    user_id: UUID,
+    payload: KycReviewRequest,
+    admin: User = Depends(get_admin_user),
+    session: Session = Depends(get_session),
+) -> KycReviewResponse:
+    """Let an operator decide from the console instead of through an internal token."""
+    record = session.get(User, user_id)
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+    submission = _latest_submission(session, user_id)
+    if submission is None or submission.status != "pending":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "KYC_NO_PENDING_SUBMISSION", "message": "No pending KYC submission to review"},
+        )
+
+    submission = _apply_review(
+        session,
+        record,
+        submission,
+        decision=payload.status,
+        note=payload.reviewer_note,
+        actor_user_id=admin.id,
+    )
     return KycReviewResponse(
         user_id=record.id,
         kyc_status=record.kyc_status,

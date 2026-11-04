@@ -6,7 +6,7 @@ import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
 import { Loading } from "../../components/ui/Loading";
 import { api } from "../../lib/api";
-import type { AuditEvent, WithdrawalReview } from "../../lib/types";
+import type { AuditEvent, KycQueueItem, WithdrawalReview } from "../../lib/types";
 
 function describe(event: AuditEvent): string {
   if (!event.metadata) return event.resource_id ?? "-";
@@ -17,8 +17,10 @@ function describe(event: AuditEvent): string {
 export default function AdminPage() {
   const [role, setRole] = useState<string | null>(null);
   const [queue, setQueue] = useState<WithdrawalReview[]>([]);
+  const [kycQueue, setKycQueue] = useState<KycQueueItem[]>([]);
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [kycNotes, setKycNotes] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -28,11 +30,13 @@ export default function AdminPage() {
     const profile = await api.getProfile().catch(() => null);
     setRole(profile?.role ?? "trader");
     if (profile?.role === "admin") {
-      const [nextQueue, nextEvents] = await Promise.all([
+      const [nextQueue, nextKyc, nextEvents] = await Promise.all([
         api.getPendingWithdrawals().catch(() => []),
+        api.getKycQueue().catch(() => []),
         api.getAuditEvents({ limit: 40 }).catch(() => []),
       ]);
       setQueue(nextQueue);
+      setKycQueue(nextKyc);
       setEvents(nextEvents);
     }
     setLoading(false);
@@ -57,6 +61,28 @@ export default function AdminPage() {
       setNotes((current) => {
         const next = { ...current };
         delete next[item.transaction_id];
+        return next;
+      });
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The decision could not be recorded");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function decideKyc(item: KycQueueItem, decision: "verified" | "rejected") {
+    setBusyId(item.id);
+    setError(null);
+    setNotice(null);
+    try {
+      await api.reviewKyc(item.user_id, decision, kycNotes[item.id]);
+      setNotice(
+        `${decision === "verified" ? "Verified" : "Rejected"} identity for ${item.username}`
+      );
+      setKycNotes((current) => {
+        const next = { ...current };
+        delete next[item.id];
         return next;
       });
       await load();
@@ -96,7 +122,9 @@ export default function AdminPage() {
       <p className="muted">
         Withdrawals at or above the review threshold hold their amount in locked until an operator
         decides. The decision, the money movement and the audit entry commit together, so the log
-        can never claim a payout the wallet did not make.
+        can never claim a payout the wallet did not make. Identity submissions are decided here in
+        the same way; with <code>KYC_PROVIDER=webhook</code> an automated provider can also decide
+        them, and both paths write the same audit event.
       </p>
 
       {notice && <p className="muted">{notice}</p>}
@@ -158,6 +186,77 @@ export default function AdminPage() {
                           className="secondary"
                           onClick={() => decide(item, false)}
                           disabled={busyId === item.transaction_id}
+                        >
+                          Reject
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+
+        <Card title="KYC queue" eyebrow={`${kycQueue.length} awaiting review`}>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Submitted</th>
+                  <th>User</th>
+                  <th>Applicant</th>
+                  <th>Document</th>
+                  <th>Decision</th>
+                </tr>
+              </thead>
+              <tbody>
+                {kycQueue.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="muted">
+                      Nothing is waiting. New identity submissions appear here.
+                    </td>
+                  </tr>
+                )}
+                {kycQueue.map((item) => (
+                  <tr key={item.id}>
+                    <td>{new Date(item.submitted_at).toLocaleString()}</td>
+                    <td>
+                      {item.username}
+                      <small className="muted"> {item.email}</small>
+                    </td>
+                    <td>
+                      {item.legal_name}
+                      <small className="muted"> {item.country}</small>
+                    </td>
+                    <td>
+                      {item.document_type}
+                      <small className="muted"> ****{item.document_last4}</small>
+                    </td>
+                    <td>
+                      <div className="form-row">
+                        <input
+                          value={kycNotes[item.id] ?? ""}
+                          onChange={(event) =>
+                            setKycNotes((current) => ({
+                              ...current,
+                              [item.id]: event.target.value,
+                            }))
+                          }
+                          placeholder="note (optional)"
+                          maxLength={1000}
+                          disabled={busyId === item.id}
+                        />
+                        <Button
+                          onClick={() => decideKyc(item, "verified")}
+                          disabled={busyId === item.id}
+                        >
+                          Verify
+                        </Button>
+                        <Button
+                          className="secondary"
+                          onClick={() => decideKyc(item, "rejected")}
+                          disabled={busyId === item.id}
                         >
                           Reject
                         </Button>

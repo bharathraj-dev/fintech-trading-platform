@@ -1,5 +1,30 @@
+# Defaults merged into every long-running service. Without a restart policy a service
+# that exits - a dropped database connection at boot, an OOM kill - stays down until a
+# human notices, which on a single-host deployment is the difference between an outage
+# measured in seconds and one measured in hours. One-shot initialisers are deliberately
+# excluded: they are supposed to exit, so restarting them would loop forever.
+#
+# The memory limits are a runaway guard, not a sizing decision. Raise them per service
+# with `deploy.resources.limits.memory` if a workload legitimately needs more.
+x-service-policy: &service-policy
+  restart: unless-stopped
+  deploy:
+    resources:
+      limits:
+        memory: 768M
+
+# The database gets more headroom than a stateless service: it holds shared buffers and
+# an OOM kill here is the one that corrupts confidence in everything downstream.
+x-datastore-policy: &datastore-policy
+  restart: unless-stopped
+  deploy:
+    resources:
+      limits:
+        memory: 1G
+
 services:
   kong:
+    <<: *service-policy
     image: ${IMAGE_REGISTRY:-northstar}/kong:${IMAGE_TAG:-local}
     build:
       context: ./gateway/kong
@@ -34,6 +59,7 @@ services:
     restart: "no"
 
   nginx:
+    <<: *service-policy
     image: ${IMAGE_REGISTRY:-northstar}/nginx:${IMAGE_TAG:-local}
     build:
       context: ./gateway/nginx
@@ -66,6 +92,7 @@ services:
       - edge_public
 
   postgres:
+    <<: *datastore-policy
     image: postgres:16.4-alpine
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-fintech}
@@ -86,6 +113,7 @@ services:
       - data_private
 
   redis:
+    <<: *service-policy
     image: redis:7.4-alpine
     command: [ "redis-server", "--appendonly", "yes", "--save", "60", "1000", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction" ]
     volumes:
@@ -123,6 +151,7 @@ services:
     restart: "no"
 
   auth-service:
+    <<: *service-policy
     image: ${IMAGE_REGISTRY:-northstar}/auth-service:${IMAGE_TAG:-local}
     build:
       context: .
@@ -168,6 +197,7 @@ services:
       - auth_keys:/keys:ro
 
   user-service:
+    <<: *service-policy
     image: ${IMAGE_REGISTRY:-northstar}/user-service:${IMAGE_TAG:-local}
     build:
       context: .
@@ -182,7 +212,13 @@ services:
       JWT_ISSUER: fintech-trading-platform
       JWT_AUDIENCE: fintech-trading-platform-client
       ORDER_SERVICE_TOKEN: ${ORDER_SERVICE_TOKEN:-local_dev_order_wallet_token_change_me}
+      ORDER_SERVICE_URL: ${ORDER_SERVICE_URL:-http://order-service:8000}
       REQUIRE_KYC_FOR_TRADING: ${REQUIRE_KYC_FOR_TRADING:-false}
+      KYC_PROVIDER: ${KYC_PROVIDER:-manual}
+      KYC_ENDPOINT: ${KYC_ENDPOINT:-}
+      KYC_API_KEY: ${KYC_API_KEY:-}
+      KYC_WEBHOOK_SECRET: ${KYC_WEBHOOK_SECRET:-}
+      KYC_TIMEOUT_SECONDS: ${KYC_TIMEOUT_SECONDS:-10}
     depends_on:
       database-migrations:
         condition: service_completed_successfully
@@ -202,6 +238,7 @@ services:
       - auth_keys:/keys:ro
 
   wallet-service:
+    <<: *service-policy
     image: ${IMAGE_REGISTRY:-northstar}/wallet-service:${IMAGE_TAG:-local}
     build:
       context: .
@@ -240,6 +277,7 @@ services:
       - auth_keys:/keys:ro
 
   risk-service:
+    <<: *service-policy
     image: ${IMAGE_REGISTRY:-northstar}/risk-service:${IMAGE_TAG:-local}
     build:
       context: .
@@ -288,6 +326,7 @@ services:
       - auth_public_keys:/keys:ro
 
   market-service:
+    <<: *service-policy
     image: ${IMAGE_REGISTRY:-northstar}/market-service:${IMAGE_TAG:-local}
     build:
       context: .
@@ -319,6 +358,7 @@ services:
       - market_private
 
   ticker-service:
+    <<: *service-policy
     image: ${IMAGE_REGISTRY:-northstar}/ticker-service:${IMAGE_TAG:-local}
     build:
       context: .
@@ -348,6 +388,7 @@ services:
       - market_private
 
   agent-service:
+    <<: *service-policy
     image: ${IMAGE_REGISTRY:-northstar}/agent-service:${IMAGE_TAG:-local}
     build:
       context: .
@@ -384,6 +425,7 @@ services:
       - auth_keys:/keys:ro
 
   matching-engine:
+    <<: *service-policy
     image: ${IMAGE_REGISTRY:-northstar}/matching-engine:${IMAGE_TAG:-local}
     build:
       context: .
@@ -414,6 +456,7 @@ services:
       - metrics_private
 
   portfolio-service:
+    <<: *service-policy
     image: ${IMAGE_REGISTRY:-northstar}/portfolio-service:${IMAGE_TAG:-local}
     build:
       context: .
@@ -460,6 +503,7 @@ services:
       - auth_public_keys:/keys:ro
 
   order-service:
+    <<: *service-policy
     image: ${IMAGE_REGISTRY:-northstar}/order-service:${IMAGE_TAG:-local}
     build:
       context: .
@@ -505,6 +549,7 @@ services:
       - auth_public_keys:/keys:ro
 
   settlement-service:
+    <<: *service-policy
     image: ${IMAGE_REGISTRY:-northstar}/settlement-service:${IMAGE_TAG:-local}
     build:
       context: .
@@ -536,6 +581,7 @@ services:
       - data_private
 
   ledger-service:
+    <<: *service-policy
     image: ${IMAGE_REGISTRY:-northstar}/ledger-service:${IMAGE_TAG:-local}
     build:
       context: .
@@ -568,6 +614,7 @@ services:
       - auth_public_keys:/keys:ro
 
   dashboard-service:
+    <<: *service-policy
     image: ${IMAGE_REGISTRY:-northstar}/dashboard-service:${IMAGE_TAG:-local}
     build:
       context: .
@@ -599,6 +646,7 @@ services:
       - auth_public_keys:/keys:ro
 
   frontend:
+    <<: *service-policy
     image: ${IMAGE_REGISTRY:-northstar}/frontend:${IMAGE_TAG:-local}
     build:
       context: ./frontend
@@ -607,6 +655,11 @@ services:
         # scheme, host and port it was loaded from, so the TLS edge needs no rebuild.
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-}
         NEXT_PUBLIC_GRAPHQL_URL: ${NEXT_PUBLIC_GRAPHQL_URL:-}
+        NEXT_PUBLIC_ERROR_REPORT_URL: ${NEXT_PUBLIC_ERROR_REPORT_URL:-}
+    environment:
+      # Server-side reports read this at runtime, not at build time, so a deployment can
+      # point them at a collector without rebuilding the image.
+      ERROR_REPORT_URL: ${ERROR_REPORT_URL:-}
     expose:
       - "3000"
     healthcheck:
@@ -618,6 +671,7 @@ services:
       - gateway_private
 
   prometheus:
+    <<: *service-policy
     image: prom/prometheus:v2.54.1
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -639,6 +693,7 @@ services:
       - metrics_private
 
   grafana:
+    <<: *service-policy
     image: grafana/grafana:11.2.0
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}

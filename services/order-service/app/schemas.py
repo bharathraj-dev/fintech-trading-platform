@@ -86,3 +86,21 @@ class OrderCancelResponse(BaseModel):
     state: str
     correlation_id: str | None = None
     message: str
+
+
+class OpenOrdersCancelRequest(BaseModel):
+    """Internal: the account is closing, so every resting order has to leave the book."""
+
+    user_id: UUID
+
+
+class OpenOrderCancelFailure(BaseModel):
+    order_id: UUID
+    code: str
+    message: str
+
+
+class OpenOrdersCancelResponse(BaseModel):
+    user_id: UUID
+    cancelled: list[UUID] = []
+    failed: list[OpenOrderCancelFailure] = []

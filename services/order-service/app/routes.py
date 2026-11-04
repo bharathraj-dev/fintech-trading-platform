@@ -1,9 +1,10 @@
 import logging
 from datetime import datetime, timezone
 from decimal import Decimal
+from hmac import compare_digest
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
@@ -14,6 +15,9 @@ from database.models import Execution, Instrument, Order, User
 from .grpc_client import ServiceCallError, ServiceIntegrationClient
 from .schemas import (
     ExecutionFillResponse,
+    OpenOrderCancelFailure,
+    OpenOrdersCancelRequest,
+    OpenOrdersCancelResponse,
     OrderAmendRequest,
     OrderCancelResponse,
     OrderCreateRequest,
@@ -32,6 +36,23 @@ def get_session(request: Request):
 
 def get_client(request: Request) -> ServiceIntegrationClient:
     return request.app.state.integration_client
+
+
+def require_internal_service(
+    request: Request,
+    x_internal_service_token: str | None = Header(default=None),
+) -> None:
+    """Service-token gate for routes that no browser may call."""
+    expected = getattr(request.app.state, "order_service_token", None)
+    if expected is None or x_internal_service_token is None or not compare_digest(x_internal_service_token, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Internal service authentication required",
+        )
+
+
+#: States in which an order is still matchable and therefore still holds a reservation.
+OPEN_ORDER_STATES = ("accepted", "partially_filled")
 
 
 def _effective_state(order: Order, executed_qty: Decimal) -> str:
@@ -690,6 +711,53 @@ def get_order(
     return _order_to_response(order, fills)
 
 
+def _cancel_live_order(
+    session: Session,
+    client: ServiceIntegrationClient,
+    order: Order,
+    *,
+    filled_qty: Decimal,
+) -> None:
+    """Take one live order out of the book, release its hold and record the state.
+
+    The caller owns the transaction. The engine call happens first on purpose: an
+    order that is still matchable must not be marked cancelled in the database, or
+    the row hides a live order. ``release_wallet_reservation`` is keyed by the order
+    id, so retrying a half-applied cancel cannot release the same hold twice.
+    """
+    client.cancel_matching_order(
+        order_id=order.id,
+        account_id=order.user_id,
+        idempotency_key=f"cancel_{order.id}_{uuid4().hex[:8]}",
+        correlation_id=order.correlation_id,
+    )
+
+    if order.wallet_reservation_id:
+        client.release_wallet_reservation(
+            reservation_id=order.wallet_reservation_id,
+            user_id=order.user_id,
+            idempotency_key=f"release_{order.id}",
+            correlation_id=order.correlation_id,
+        )
+
+    previous_state = order.state
+    order.state = "cancelled"
+    order.updated_at = datetime.now(timezone.utc)
+    record_audit(
+        session,
+        "order.cancelled",
+        actor_user_id=order.user_id,
+        resource_type="order",
+        resource_id=order.id,
+        correlation_id=order.correlation_id,
+        metadata={
+            "state_before": previous_state,
+            "filled_quantity": str(filled_qty),
+            "released_reservation": order.wallet_reservation_id is not None,
+        },
+    )
+
+
 @router.post("/{order_id}/cancel", response_model=OrderCancelResponse)
 @router.delete("/{order_id}", response_model=OrderCancelResponse)
 def cancel_order(
@@ -716,48 +784,14 @@ def cancel_order(
             detail="Cannot cancel order in state filled",
         )
 
-    # Cancel in matching engine. The call now reports failure instead of swallowing
-    # it: marking an order cancelled in the database while it is still live in the
-    # book is worse than telling the trader the cancel did not take.
-    idempotency_key = f"cancel_{order_id}_{uuid4().hex[:8]}"
     try:
-        client.cancel_matching_order(
-            order_id=order.id,
-            account_id=user.id,
-            idempotency_key=idempotency_key,
-            correlation_id=order.correlation_id,
-        )
+        _cancel_live_order(session, client, order, filled_qty=filled_qty)
     except ServiceCallError as error:
         raise HTTPException(
             status_code=error.status_code,
             detail={"code": error.code, "message": error.message},
         ) from error
 
-    # Release wallet reservation if present
-    if order.wallet_reservation_id:
-        client.release_wallet_reservation(
-            reservation_id=order.wallet_reservation_id,
-            user_id=user.id,
-            idempotency_key=f"release_{order_id}",
-            correlation_id=order.correlation_id,
-        )
-
-    previous_state = order.state
-    order.state = "cancelled"
-    order.updated_at = datetime.now(timezone.utc)
-    record_audit(
-        session,
-        "order.cancelled",
-        actor_user_id=user.id,
-        resource_type="order",
-        resource_id=order.id,
-        correlation_id=order.correlation_id,
-        metadata={
-            "state_before": previous_state,
-            "filled_quantity": str(filled_qty),
-            "released_reservation": order.wallet_reservation_id is not None,
-        },
-    )
     session.commit()
 
     return OrderCancelResponse(
@@ -766,3 +800,52 @@ def cancel_order(
         correlation_id=order.correlation_id,
         message="Order successfully cancelled",
     )
+
+
+@router.post("/internal/cancel-open", response_model=OpenOrdersCancelResponse)
+def cancel_open_orders(
+    payload: OpenOrdersCancelRequest,
+    session: Session = Depends(get_session),
+    client: ServiceIntegrationClient = Depends(get_client),
+    _: None = Depends(require_internal_service),
+) -> OpenOrdersCancelResponse:
+    """Cancel every resting order for an account that is being deleted.
+
+    Internal, service-token authenticated. The account owner is gone in a moment, so
+    there is nobody left to drive the per-order cancel route; a live order left in
+    the book can fill against a closed account. Failures are reported rather than
+    swallowed: user-service refuses the deletion while any remain, which makes a
+    retry of the deletion the retry of this call.
+    """
+    orders = list(
+        session.scalars(
+            select(Order).where(Order.user_id == payload.user_id, Order.state.in_(OPEN_ORDER_STATES))
+        )
+    )
+    cancelled: list[UUID] = []
+    failed: list[OpenOrderCancelFailure] = []
+    for order in orders:
+        # Held before the transaction is touched: a rollback expires the instance, and
+        # the failure record must not depend on reloading a row after it.
+        order_id = order.id
+        ordered_qty = order.quantity
+        filled_qty = sum(
+            (fill.quantity for fill in session.scalars(select(Execution).where(Execution.order_id == order_id))),
+            Decimal("0"),
+        )
+        if filled_qty >= ordered_qty:
+            # Nothing left to cancel. The reconciler copies the terminal filled state
+            # back; deleting here would race it and lose the order's history.
+            continue
+        try:
+            _cancel_live_order(session, client, order, filled_qty=filled_qty)
+            session.commit()
+        except ServiceCallError as error:
+            session.rollback()
+            failed.append(
+                OpenOrderCancelFailure(order_id=order_id, code=error.code, message=error.message)
+            )
+        else:
+            cancelled.append(order_id)
+
+    return OpenOrdersCancelResponse(user_id=payload.user_id, cancelled=cancelled, failed=failed)

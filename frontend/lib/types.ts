@@ -31,6 +31,40 @@ export type KycRecord = { id: string; legal_name: string; country: string; docum
 
 export type KycStatus = { user_id: string; kyc_status: string; submission?: KycRecord | null };
 
+// The operator queue joins the submission to the user row so the reviewer can act
+// without resolving a UUID by hand.
+export type KycQueueItem = {
+  id: string;
+  user_id: string;
+  username: string;
+  email: string;
+  user_status: string;
+  legal_name: string;
+  country: string;
+  document_type: string;
+  document_last4: string;
+  status: string;
+  reviewer_note?: string | null;
+  submitted_at: string;
+  reviewed_at?: string | null;
+};
+
+export type NotificationItem = {
+  id: string;
+  event_type: string;
+  title: string;
+  message: string;
+  result: string;
+  resource_type?: string | null;
+  resource_id?: string | null;
+  created_at: string;
+};
+
+export type NotificationFeed = {
+  notifications: NotificationItem[];
+  next_before?: string | null;
+};
+
 export type FundingTransaction = { id: string; asset: string; direction: "deposit" | "withdrawal" | string; amount: DecimalValue; status: string; reference?: string | null; created_at: string };
 
 export type FundingResult = { transaction_id: string; asset: string; direction: string; amount: DecimalValue; status: string; balance: Balance; replayed: boolean; processed_at: string };

@@ -9,9 +9,11 @@ import type {
   FundingResult,
   FundingTransaction,
   Instrument,
+  KycQueueItem,
   KycStatus,
   KycSubmission,
   MarketSnapshot,
+  NotificationFeed,
   Order,
   UserProfile,
   WithdrawalReview,
@@ -397,6 +399,20 @@ export const api = {
     clearToken();
   },
 
+  getNotifications: async (params?: {
+    limit?: number;
+    before?: string;
+  }): Promise<NotificationFeed> => {
+    const query = new URLSearchParams();
+    query.set("limit", String(params?.limit ?? 30));
+    if (params?.before) query.set("before", params.before);
+    const res = await request(`/api/users/me/notifications?${query.toString()}`, {
+      headers: getHeaders(),
+    });
+    if (!res.ok) throw new Error(await detailOf(res, "Could not load notifications"));
+    return res.json();
+  },
+
   getKycStatus: async (): Promise<KycStatus> => {
     const res = await request("/api/users/me/kyc", { headers: getHeaders() });
     if (!res.ok) throw new Error(await detailOf(res, "Could not load KYC status"));
@@ -415,6 +431,28 @@ export const api = {
 
   // Operator surface. Every call below is rejected with 403 ADMIN_REQUIRED for a
   // trader account, so the page guard is convenience, not the control.
+  getKycQueue: async (): Promise<KycQueueItem[]> => {
+    const res = await request("/api/users/admin/kyc-submissions?status=pending", {
+      headers: getHeaders(),
+    });
+    if (!res.ok) throw new Error(await detailOf(res, "Could not load the KYC queue"));
+    return res.json();
+  },
+
+  reviewKyc: async (
+    userId: string,
+    decision: "verified" | "rejected",
+    note?: string
+  ): Promise<KycStatus> => {
+    const res = await request(`/api/users/admin/kyc-submissions/${userId}`, {
+      method: "POST",
+      headers: getHeaders(),
+      body: JSON.stringify({ status: decision, reviewer_note: note || null }),
+    });
+    if (!res.ok) throw new Error(await detailOf(res, "Could not record the KYC decision"));
+    return res.json();
+  },
+
   getPendingWithdrawals: async (): Promise<WithdrawalReview[]> => {
     const res = await request("/api/wallet/admin/withdrawals?status=pending", {
       headers: getHeaders(),

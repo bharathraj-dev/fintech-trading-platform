@@ -91,6 +91,24 @@ Key material is not baked into an image and not committed. The `tls-init` Compos
 
 Protocol policy lives in the `http` block of `gateway/nginx/nginx.conf`: TLS 1.2 floor, ECDHE + AEAD ciphers only, session tickets disabled, HSTS with a one-year max-age on every TLS response.
 
+### Production TLS
+
+The development CA is the right answer for a laptop and the wrong one for a URL people visit: every browser warns, and `nginx` publishes only on `127.0.0.1`, so nothing off-host can reach it. `docker-compose.prod.yml` therefore adds a `tls-proxy` service (Caddy) that owns 80/443, obtains a real certificate, and forwards to `nginx:8443` over the private `edge_public` network. The locally-issued certificate is used for that internal hop only, which is why its verification is skipped there. The overlay also no-ops `tls-init`: left running, it would reissue a local certificate over real ones on the next `up`. See `docs/deployment.md`.
+
+## Account Recovery Mail
+
+Before this existed, the only route a verification or reset token had to its owner was the HTTP response that requested it - `AUTH_EXPOSE_ACTION_TOKENS` was the whole mechanism, and it is a credential leak anywhere but a laptop.
+
+`common/mail.py` is the transport: one provider (`resend`), one JSON POST, no templating service, no retry. Mail is queued through FastAPI's background tasks and sent **after** the response, for two reasons. A provider round-trip inside `/password-reset/request` would make the branch where the address has an account measurably slower than the branch where it does not, which is a timing oracle in a handler whose entire job is to answer identically either way. And a mail outage must not turn a committed reset request into a `500`: the token is already durable, and the caller can re-request. A failure is logged as `mail.delivery_failed` with a status code, never with the link.
+
+The body always states that the platform is a paper-trading simulator and that no real money is involved.
+
+## Error Reporting
+
+A boundary that only calls `console.error` is invisible in production. `frontend/lib/errors.ts` posts a small JSON record to `ERROR_REPORT_URL` (server) or `NEXT_PUBLIC_ERROR_REPORT_URL` (browser) and is silent when neither is set, so a build without a collector behaves exactly as before. `frontend/instrumentation.ts` implements Next's `onRequestError` hook so a server-side throw is reported without a vendor SDK; swapping in Sentry later is a change to one file.
+
+Reports are redacted before they leave: reset and verification links carry a live token in the query string, so the token, access token, refresh token and email parameters are replaced in the route **and** in the message and stack.
+
 ## Observability
 
 Every FastAPI service exposes `GET /metrics` in Prometheus text format. The exporter is `services/common/metrics.py` — a dependency-free, process-local registry, so no service gains a new requirement.
@@ -263,6 +281,53 @@ its original request sees the outcome rather than the pending snapshot it was fi
 The operator surface is `/admin` in the web console: the withdrawal queue and the compliance log.
 Hiding the navigation link for non-operators is presentation only - every endpoint behind the page
 re-checks the role.
+
+## Identity Verification
+
+A KYC submission is stored first and forwarded second. `POST /api/users/me/kyc` writes the pending
+submission, the user's `kyc_status` and the audit row in one transaction, then hands the application
+to the provider from a background task. A provider outage therefore delays verification; it does not
+lose an application or fail the user's request.
+
+`KYC_PROVIDER=manual` is the shipped setting: nothing leaves the platform and an operator decides
+from the console. `KYC_PROVIDER=webhook` posts the application to `KYC_ENDPOINT` with
+`KYC_API_KEY`, and the provider's decision arrives at `POST /api/users/kyc/webhook`. That callback is
+the only unauthenticated path that can set `kyc_status = verified`, so it is authenticated by an
+HMAC-SHA256 over the exact raw body with `KYC_WEBHOOK_SECRET` before any field is read. The payload
+echoes our submission id, which avoids storing a second vendor identifier and keeps the callback
+mapping one-to-one with our row.
+
+Both the callback and an operator decision go through the same review path, so `kyc_review` audit
+rows are identical apart from `actor_user_id` (`null` for the provider). A retried callback for a
+submission that is no longer pending is acknowledged without a second write. The vendor adapter is
+deliberately outside this repository: everything here speaks one vendor-neutral JSON shape.
+
+## Notifications
+
+The notification centre is a read model over `audit_events`, not a second delivery system. Every
+user-facing action already writes an audit row in the same transaction as the change, with the
+acting user on `actor_user_id`; withdrawal decisions name the subject in
+`metadata.subject_user_id`. Deriving the feed from those rows means a notification cannot be
+delivered for a change that did not commit, and there is no outbox to fall behind.
+
+`GET /api/users/me/notifications` whitelists the user-facing event types and formats a title and
+message from the stored metadata. Internal reconciliation and risk rows are deliberately excluded.
+Read state is the browser's last-seen timestamp: storing it server-side would add a column and a
+write path for a preference that is not worth a migration.
+
+## Account Deletion
+
+Closing an account is a sequence, not a flag flip. `user-service` verifies the password, then asks
+`order-service` to cancel every resting order over the internal cancel route, and only then erases
+the identity: the password is deleted, the address and username become reusable placeholders, and
+every session, refresh token and pending action token is revoked in the same transaction. If the
+cancellation fails the request is `503` and nothing changes, because a live order that fills after
+closure settles against an account whose owner can no longer sign in. `order-service` is the only
+writer of `orders.state`, so the deletion path never touches that table itself.
+
+Balances and ledger rows are kept. Reversing settled double-entry journals to erase a paper account
+would break the invariant that debits equal credits, and the surviving row is an opaque id that
+`audit_events.actor_user_id` can still resolve.
 
 ## Operating Note: Kong and Recreated Containers
 
