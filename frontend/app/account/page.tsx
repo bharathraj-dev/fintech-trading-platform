@@ -9,11 +9,28 @@ import { Card } from "../../components/ui/Card";
 import { Loading } from "../../components/ui/Loading";
 import { StatusBadge } from "../../components/ui/StatusBadge";
 import { api } from "../../lib/api";
+import { listSessions, revokeSession, type AuthSession } from "../../lib/sessions";
+import {
+  validateKyc,
+  validateProfile,
+  type KycErrors,
+  type ProfileErrors,
+} from "../../lib/profile-validation";
 import type { AuthUser, KycStatus, UserProfile } from "../../lib/types";
 
 const DOCUMENT_TYPES = ["passport", "national_id", "drivers_license"] as const;
 
 type DocumentType = (typeof DOCUMENT_TYPES)[number];
+
+type Loaded<T> = { data: T | null; error: Error | null };
+
+async function loadSettled<T>(request: Promise<T>): Promise<Loaded<T>> {
+  try {
+    return { data: await request, error: null };
+  } catch (cause) {
+    return { data: null, error: cause instanceof Error ? cause : new Error("Request failed") };
+  }
+}
 
 const EMPTY_KYC = {
   legal_name: "",
@@ -32,32 +49,51 @@ export default function AccountPage() {
   const [email, setEmail] = useState("");
   const [form, setForm] = useState(EMPTY_KYC);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [profileErrors, setProfileErrors] = useState<ProfileErrors>({});
+  const [kycErrors, setKycErrors] = useState<KycErrors>({});
   const [passwords, setPasswords] = useState({ current: "", next: "", confirmation: "" });
   const [securityBusy, setSecurityBusy] = useState(false);
   const [securityNotice, setSecurityNotice] = useState<string | null>(null);
   const [securityError, setSecurityError] = useState<string | null>(null);
   const [verificationLink, setVerificationLink] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<AuthSession[]>([]);
+  const [sessionsFailed, setSessionsFailed] = useState(false);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [sessionBusy, setSessionBusy] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState<string | null>(null);
   const [deletionPassword, setDeletionPassword] = useState("");
   const [deletionAcknowledged, setDeletionAcknowledged] = useState(false);
   const [deletionBusy, setDeletionBusy] = useState(false);
   const [deletionError, setDeletionError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const [nextProfile, nextKyc, nextIdentity] = await Promise.all([
-      api.getProfile().catch(() => null),
-      api.getKycStatus().catch(() => null),
+    const [profileResult, kycResult, nextIdentity, sessionsResult] = await Promise.all([
+      loadSettled(api.getProfile()),
+      loadSettled(api.getKycStatus()),
       api.getAuthUser().catch(() => null),
+      loadSettled(listSessions()),
     ]);
-    setProfile(nextProfile);
-    if (nextProfile) {
-      setDisplayName(nextProfile.display_name ?? "");
-      setEmail(nextProfile.email);
+    if (profileResult.data) {
+      setProfile(profileResult.data);
+      setDisplayName(profileResult.data.display_name ?? "");
+      setEmail(profileResult.data.email);
     }
-    setKyc(nextKyc);
+    if (kycResult.data) setKyc(kycResult.data);
     setIdentity(nextIdentity);
+    if (sessionsResult.data) setSessions(sessionsResult.data);
+    setSessionsFailed(sessionsResult.error !== null);
+
+    const failed = [
+      profileResult.error ? "profile" : null,
+      kycResult.error ? "verification status" : null,
+    ].filter((part): part is string => part !== null);
+    setLoadError(
+      failed.length > 0 ? `Could not load your ${failed.join(" or ")}.` : null,
+    );
     setLoading(false);
   }, []);
 
@@ -65,17 +101,49 @@ export default function AccountPage() {
     void load();
   }, [load]);
 
+  async function retryLoad() {
+    setLoading(true);
+    await load();
+  }
+
   async function saveProfile() {
+    const errors = validateProfile({ display_name: displayName, email });
+    setProfileErrors(errors);
+    if (Object.keys(errors).length > 0) return;
+
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const updated = await api.updateProfile({
-        display_name: displayName.trim() || undefined,
-        email: email.trim() || undefined,
-      });
+      // Only send what changed. Writing the same email back is harmless server-side,
+      // but an untouched field should not produce an audit entry either.
+      const nextName = displayName.trim();
+      const nextEmail = email.trim().toLowerCase();
+      const payload: { display_name?: string; email?: string } = {};
+      if (nextName !== (profile?.display_name ?? "")) payload.display_name = nextName;
+      if (nextEmail !== (profile?.email ?? "").toLowerCase()) payload.email = nextEmail;
+
+      if (Object.keys(payload).length === 0) {
+        setNotice("No changes to save.");
+        return;
+      }
+
+      const previousEmail = (profile?.email ?? "").toLowerCase();
+      const updated = await api.updateProfile(payload);
       setProfile(updated);
-      setNotice("Profile updated.");
+      setDisplayName(updated.display_name ?? "");
+      setEmail(updated.email);
+
+      if (updated.email.toLowerCase() !== previousEmail) {
+        // The service clears email_verified_at when the address changes. The badge
+        // reads the auth view, so refresh it or the page keeps claiming the old
+        // address is verified.
+        const nextIdentity = await api.getAuthUser().catch(() => null);
+        if (nextIdentity) setIdentity(nextIdentity);
+        setNotice("Profile updated. Verify your new email address to use it for resets and alerts.");
+      } else {
+        setNotice("Profile updated.");
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not update profile");
     } finally {
@@ -84,16 +152,23 @@ export default function AccountPage() {
   }
 
   async function submitKyc() {
+    const errors = validateKyc(form);
+    setKycErrors(errors);
+    if (Object.keys(errors).length > 0) return;
+
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       const status = await api.submitKyc({
         ...form,
+        legal_name: form.legal_name.trim(),
         country: form.country.trim().toUpperCase(),
+        document_number: form.document_number.trim(),
       });
       setKyc(status);
       setForm(EMPTY_KYC);
+      setKycErrors({});
       setNotice("KYC submitted for review.");
       await load();
     } catch (cause) {
@@ -101,6 +176,11 @@ export default function AccountPage() {
     } finally {
       setBusy(false);
     }
+  }
+
+  function updateKycField<Field extends keyof typeof form>(field: Field, value: (typeof form)[Field]) {
+    setForm((current) => ({ ...current, [field]: value }));
+    setKycErrors((current) => ({ ...current, [field]: undefined }));
   }
 
   async function changePassword() {
@@ -140,6 +220,31 @@ export default function AccountPage() {
     }
   }
 
+  async function retrySessions() {
+    setSessionsLoading(true);
+    try {
+      setSessions(await listSessions());
+      setSessionsFailed(false);
+    } catch {
+      setSessionsFailed(true);
+    } finally {
+      setSessionsLoading(false);
+    }
+  }
+
+  async function endSession(sessionId: string) {
+    setSessionBusy(sessionId);
+    setSessionError(null);
+    try {
+      await revokeSession(sessionId);
+      setSessions((current) => current.filter((session) => session.id !== sessionId));
+    } catch (cause) {
+      setSessionError(cause instanceof Error ? cause.message : "Could not revoke that session");
+    } finally {
+      setSessionBusy(null);
+    }
+  }
+
   async function deleteAccount() {
     setDeletionError(null);
     setDeletionBusy(true);
@@ -156,11 +261,6 @@ export default function AccountPage() {
 
   const kycStatus = kyc?.kyc_status ?? profile?.kyc_status ?? "unverified";
   const canSubmitKyc = kycStatus === "unverified" || kycStatus === "rejected";
-  const kycComplete =
-    form.legal_name.trim().length >= 2 &&
-    form.date_of_birth.length > 0 &&
-    form.country.trim().length === 2 &&
-    form.document_number.trim().length >= 4;
 
   return (
     <AppShell>
@@ -172,6 +272,18 @@ export default function AccountPage() {
 
       {loading ? (
         <Loading label="Loading account" />
+      ) : loadError ? (
+        <Card title="Account unavailable" eyebrow="Could not load">
+          <p className="error" role="alert">
+            {loadError}
+          </p>
+          <p className="muted">Nothing was changed. Try again, or sign out and back in.</p>
+          <div className="form-row">
+            <Button className="secondary" onClick={retryLoad}>
+              Try again
+            </Button>
+          </div>
+        </Card>
       ) : (
         <div className="grid">
           <Card title="Profile" eyebrow={profile ? `@${profile.username}` : "Signed in"}>
@@ -180,19 +292,36 @@ export default function AccountPage() {
                 <span>Display name</span>
                 <input
                   value={displayName}
-                  onChange={(event) => setDisplayName(event.target.value)}
+                  onChange={(event) => {
+                    setDisplayName(event.target.value);
+                    setProfileErrors((current) => ({ ...current, display_name: undefined }));
+                  }}
                   placeholder="Trader name"
+                  maxLength={120}
                   disabled={busy}
                 />
+                {profileErrors.display_name && (
+                  <span className="error" role="alert">
+                    {profileErrors.display_name}
+                  </span>
+                )}
               </label>
               <label className="form-row">
                 <span>Email</span>
                 <input
                   type="email"
                   value={email}
-                  onChange={(event) => setEmail(event.target.value)}
+                  onChange={(event) => {
+                    setEmail(event.target.value);
+                    setProfileErrors((current) => ({ ...current, email: undefined }));
+                  }}
                   disabled={busy}
                 />
+                {profileErrors.email && (
+                  <span className="error" role="alert">
+                    {profileErrors.email}
+                  </span>
+                )}
               </label>
             </div>
             <div className="form-row">
@@ -275,6 +404,66 @@ export default function AccountPage() {
             </p>
           </Card>
 
+          <Card
+            title="Active sessions"
+            eyebrow={sessionsFailed ? "Unavailable" : `${sessions.length} signed in`}
+          >
+            <p className="muted">
+              Every device with a live session can trade as you until it expires or is revoked.
+              Signing one out also kills its refresh token, so it cannot come back.
+            </p>
+            {sessionsFailed ? (
+              <>
+                <p className="error" role="alert">
+                  Could not load your active sessions.
+                </p>
+                <div className="form-row">
+                  <Button className="secondary" onClick={retrySessions} disabled={sessionsLoading}>
+                    {sessionsLoading ? "Retrying..." : "Try again"}
+                  </Button>
+                </div>
+              </>
+            ) : sessions.length === 0 ? (
+              <p className="muted">No active sessions.</p>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Started</th>
+                      <th>Expires</th>
+                      <th>Device</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sessions.map((session) => (
+                      <tr key={session.id}>
+                        <td>{new Date(session.issued_at).toLocaleString()}</td>
+                        <td>{new Date(session.expires_at).toLocaleString()}</td>
+                        <td>{session.current ? "This device" : "Another device"}</td>
+                        <td>
+                          {session.current ? (
+                            <span className="muted">Current</span>
+                          ) : (
+                            <Button
+                              className="secondary"
+                              onClick={() => endSession(session.id)}
+                              disabled={sessionBusy === session.id}
+                            >
+                              {sessionBusy === session.id ? "Signing out..." : "Sign out"}
+                            </Button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {sessionError && <p className="error">{sessionError}</p>}
+          </Card>
+
           <Card title="Verification" eyebrow={`Status: ${kycStatus}`}>
             {kyc?.submission ? (
               <div className="table-wrap">
@@ -321,36 +510,51 @@ export default function AccountPage() {
                   <span>Legal name</span>
                   <input
                     value={form.legal_name}
-                    onChange={(event) => setForm({ ...form, legal_name: event.target.value })}
+                    onChange={(event) => updateKycField("legal_name", event.target.value)}
                     placeholder="As printed on the document"
                     disabled={busy}
                   />
+                  {kycErrors.legal_name && (
+                    <span className="error" role="alert">
+                      {kycErrors.legal_name}
+                    </span>
+                  )}
                 </label>
                 <label className="form-row">
                   <span>Date of birth</span>
                   <input
                     type="date"
                     value={form.date_of_birth}
-                    onChange={(event) => setForm({ ...form, date_of_birth: event.target.value })}
+                    onChange={(event) => updateKycField("date_of_birth", event.target.value)}
                     disabled={busy}
                   />
+                  {kycErrors.date_of_birth && (
+                    <span className="error" role="alert">
+                      {kycErrors.date_of_birth}
+                    </span>
+                  )}
                 </label>
                 <label className="form-row">
                   <span>Country (ISO-2)</span>
                   <input
                     value={form.country}
-                    onChange={(event) => setForm({ ...form, country: event.target.value })}
+                    onChange={(event) => updateKycField("country", event.target.value)}
                     placeholder="US"
                     maxLength={2}
                     disabled={busy}
                   />
+                  {kycErrors.country && (
+                    <span className="error" role="alert">
+                      {kycErrors.country}
+                    </span>
+                  )}
                 </label>
                 <label className="form-row">
                   <span>Document type</span>
                   <select
                     value={form.document_type}
                     onChange={(event) =>
-                      setForm({ ...form, document_type: event.target.value as DocumentType })
+                      updateKycField("document_type", event.target.value as DocumentType)
                     }
                     disabled={busy}
                   >
@@ -365,13 +569,18 @@ export default function AccountPage() {
                   <span>Document number</span>
                   <input
                     value={form.document_number}
-                    onChange={(event) => setForm({ ...form, document_number: event.target.value })}
+                    onChange={(event) => updateKycField("document_number", event.target.value)}
                     disabled={busy}
                   />
+                  {kycErrors.document_number && (
+                    <span className="error" role="alert">
+                      {kycErrors.document_number}
+                    </span>
+                  )}
                 </label>
               </div>
               <div className="form-row">
-                <Button onClick={submitKyc} disabled={busy || !kycComplete}>
+                <Button onClick={submitKyc} disabled={busy}>
                   Submit for review
                 </Button>
               </div>

@@ -1,6 +1,6 @@
 .PHONY: help up down restart rebuild logs ps migrate gen-proto seed-history lint test test-unit test-integration \
         test-e2e test-security test-services test-database test-integration-stack test-frontend build-frontend coverage \
-        load-test admin clean verify tls-rotate tls-ca
+        load-test admin backup restore clean verify tls-rotate tls-ca
 
 PYTHON ?= python3
 PYTEST ?= $(PYTHON) -m pytest
@@ -20,6 +20,8 @@ help:
 	@echo "  make ps                - Show status of services"
 	@echo "  make migrate           - Apply Alembic migrations to DATABASE_URL"
 	@echo "  make admin EMAIL=x     - Grant the platform-operator role to an existing user"
+	@echo "  make backup            - Create a timestamped PostgreSQL backup archive"
+	@echo "  make restore FILE=x    - Restore a backup archive after confirmation"
 	@echo "  make gen-proto         - Generate Python gRPC stubs into generated/"
 	@echo "  make seed-history      - Load 15 years of daily bars for each instrument"
 	@echo "  make seed-history-real - Fetch real bars on the host, import them into the DB"
@@ -96,6 +98,15 @@ ifndef EMAIL
 endif
 	docker compose exec -T postgres psql -U $${POSTGRES_USER:-fintech_app} -d $${POSTGRES_DB:-fintech} \
 		-c "UPDATE users SET role = 'admin' WHERE lower(email) = lower('$(EMAIL)');"
+
+backup:
+	./scripts/backup_database.sh
+
+restore:
+ifndef FILE
+	$(error usage: make restore FILE=backups/northstar-YYYYMMDDTHHMMSSZ.dump)
+endif
+	./scripts/restore_database.sh "$(FILE)"
 
 # --pyi_out emits stubs for the message classes protoc builds dynamically at import
 # time; without them every `matching_pb2.X(...)` is an error for a type checker.

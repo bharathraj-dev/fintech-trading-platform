@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AppShell } from "../../components/AppShell";
+import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
 import { StatusBadge } from "../../components/ui/StatusBadge";
 import { Loading } from "../../components/ui/Loading";
@@ -29,36 +30,51 @@ export default function DashboardPage() {
   });
   const [instruments, setInstruments] = useState<Instrument[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    const query = `
+      query {
+        dashboard {
+          portfolioValue
+          availableCash
+          positionsCount
+          riskStatus
+          realizedPnl
+          unrealizedPnl
+        }
+      }
+    `;
+    const [dashboardResult, instrumentsResult] = await Promise.allSettled([
+      graphqlRequest<{ dashboard: DashboardData }>(query),
+      api.getInstruments(),
+    ]);
+
+    if (dashboardResult.status === "fulfilled" && dashboardResult.value.dashboard) {
+      setData(dashboardResult.value.dashboard);
+    }
+    if (instrumentsResult.status === "fulfilled") {
+      setInstruments(instrumentsResult.value);
+    }
+
+    const failed = [
+      dashboardResult.status === "rejected" ? "portfolio" : null,
+      instrumentsResult.status === "rejected" ? "market data" : null,
+    ].filter((part): part is string => part !== null);
+    setLoadError(failed.length > 0 ? `Could not load your ${failed.join(" or ")}.` : null);
+    setLoading(false);
+  }, []);
 
   useEffect(() => {
-    async function load() {
-      try {
-        const query = `
-          query {
-            dashboard {
-              portfolioValue
-              availableCash
-              positionsCount
-              riskStatus
-              realizedPnl
-              unrealizedPnl
-            }
-          }
-        `;
-        const res = await graphqlRequest<{ dashboard: DashboardData }>(query).catch(() => null);
-        if (res?.dashboard) {
-          setData(res.dashboard);
-        }
-        const insts = await api.getInstruments().catch(() => []);
-        setInstruments(insts);
-      } finally {
-        setLoading(false);
-      }
-    }
-    load();
+    void load();
     const interval = setInterval(load, 5000);
     return () => clearInterval(interval);
-  }, []);
+  }, [load]);
+
+  async function retryLoad() {
+    setLoading(true);
+    await load();
+  }
 
   return (
     <AppShell>
@@ -73,6 +89,18 @@ export default function DashboardPage() {
 
       {loading ? (
         <Loading />
+      ) : loadError ? (
+        <Card title="Dashboard unavailable" eyebrow="Could not load">
+          <p className="error" role="alert">
+            {loadError}
+          </p>
+          <p className="muted">Nothing was changed. Try again, or sign out and back in.</p>
+          <div className="form-row">
+            <Button className="secondary" onClick={retryLoad}>
+              Try again
+            </Button>
+          </div>
+        </Card>
       ) : (
         <>
           <div className="grid grid-4">

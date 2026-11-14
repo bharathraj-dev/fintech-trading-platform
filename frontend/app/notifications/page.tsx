@@ -15,6 +15,7 @@ export default function NotificationsPage() {
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async (before?: string) => {
@@ -31,9 +32,10 @@ export default function NotificationsPage() {
         if (!active) return;
         setItems(feed.notifications);
         setCursor(feed.next_before ?? null);
+        setLoadError(null);
       })
       .catch((cause) => {
-        if (active) setError(cause instanceof Error ? cause.message : "Could not load notifications");
+        if (active) setLoadError(cause instanceof Error ? cause.message : "Could not load notifications");
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -45,6 +47,7 @@ export default function NotificationsPage() {
           if (!active) return;
           setItems(feed.notifications);
           setCursor(feed.next_before ?? null);
+          setLoadError(null);
         })
         .catch(() => undefined);
     }, REFRESH_MS);
@@ -53,6 +56,18 @@ export default function NotificationsPage() {
       window.clearInterval(timer);
     };
   }, []);
+
+  async function retryInitial() {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      await load();
+    } catch (cause) {
+      setLoadError(cause instanceof Error ? cause.message : "Could not load notifications");
+    } finally {
+      setLoading(false);
+    }
+  }
 
   async function older() {
     if (!cursor) return;
@@ -71,6 +86,25 @@ export default function NotificationsPage() {
     return (
       <AppShell>
         <Loading label="Loading notifications" />
+      </AppShell>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <AppShell>
+        <h1>Notifications</h1>
+        <Card title="Notifications unavailable" eyebrow="Could not load">
+          <p className="error" role="alert">
+            {loadError}
+          </p>
+          <p className="muted">Nothing was changed. Try again, or sign out and back in.</p>
+          <div className="form-row">
+            <Button className="secondary" onClick={retryInitial}>
+              Try again
+            </Button>
+          </div>
+        </Card>
       </AppShell>
     );
   }

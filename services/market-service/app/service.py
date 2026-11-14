@@ -25,11 +25,15 @@ class MarketRuntime:
         redis_client: Redis,
         seed: str,
         tick_interval_seconds: Decimal,
+        tick_retention_days: int = 7,
+        retention_interval_seconds: int = 3600,
     ) -> None:
         self.session_factory = session_factory
         self.redis = redis_client
         self.seed = seed
         self.tick_interval_seconds = tick_interval_seconds
+        self.tick_retention_days = tick_retention_days
+        self.retention_interval_seconds = retention_interval_seconds
         self.profiles_by_id: dict = {}
 
     def seed_catalog(self) -> None:
@@ -214,12 +218,30 @@ class MarketRuntime:
         except Exception:
             logger.exception("Unable to publish persisted market ticks to Redis", extra={"instrument_id": str(instrument_id)})
 
+    def prune_once(self) -> dict[str, int]:
+        from .retention import prune_market_data
+
+        with self.session_factory() as session, session.begin():
+            deleted = prune_market_data(
+                session, tick_retention_days=self.tick_retention_days
+            )
+        return deleted
+
     async def run(self) -> None:
         interval = float(self.tick_interval_seconds)
+        last_prune = 0.0
         while True:
             start = time.monotonic()
             try:
                 await asyncio.to_thread(self.generate_once)
             except Exception:
                 logger.exception("Market simulator iteration failed")
+            now = time.monotonic()
+            if now - last_prune >= self.retention_interval_seconds:
+                try:
+                    deleted = await asyncio.to_thread(self.prune_once)
+                    logger.info("Market data retention pass", extra={"deleted": deleted})
+                except Exception:
+                    logger.exception("Market data retention pass failed")
+                last_prune = now
             await asyncio.sleep(max(0.0, interval - (time.monotonic() - start)))

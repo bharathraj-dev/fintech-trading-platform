@@ -9,6 +9,9 @@ class TickerSettings(BaseSettings):
     allowed_origins: str = Field(default="http://localhost:3000", min_length=1)
     max_subscribed_instruments: int = Field(default=20, ge=1, le=50)
     redis_block_ms: int = Field(default=1000, ge=100, le=5000)
+    # A subscribed stream may be legitimately quiet; the heartbeat proves the socket is
+    # alive so a browser does not tear down a healthy connection as stale.
+    heartbeat_interval_ms: int = Field(default=15000, ge=100, le=60000)
 
     @field_validator("redis_url")
     @classmethod

@@ -44,7 +44,7 @@ Northstar is an institutional-grade, event-driven Central Limit Order Book (CLOB
    - `services/ledger-service`: Double-entry accounting ensuring $\sum \text{debits} == \sum \text{credits}$ across all transactions.
    - `services/settlement-service`: Background consumer of `matching_execution_events`. Turns a recorded fill into moved money (wallet reservation consumption) and an updated position (portfolio `ApplyExecution`), in that order, with per-execution idempotency and exponential-backoff retries.
 4. **Market Data & Portfolio**:
-   - `services/market-service`: REST and gRPC catalog of instruments, ticks, and aggregated candles (1m, 5m, 1h).
+   - `services/market-service`: REST and gRPC catalog of instruments, ticks, and aggregated candles (1m, 5m, 1h, 1d).
    - `services/ticker-service`: WebSocket push layer streaming order book depth and live ticks over Redis Streams.
    - `simulator`: Stochastic price generation engine modeling realistic order book dynamics.
    - `services/portfolio-service`: Position tracking, mark-to-market calculations, and realized/unrealized PnL.
@@ -78,6 +78,24 @@ Rules the code enforces today:
 4. Wallet reservations only lock assets the trader already owns, so there is no borrow/settlement path for a leveraged short. `allow_short = true` should therefore only be enabled once a borrow ledger and forced-liquidation flow exist.
 
 In short: **the risk policy is leverage-aware, but the settlement model is spot.** The `allow_short` flag is the single switch that separates the two, and it defaults to the safe value.
+
+### Risk decision trail
+
+`CheckOrder` evaluates the order against the caller's policy and records the outcome in
+`risk_decisions`, returning a `decision_id` with the verdict. The order row only exists after the
+wallet reservation succeeds, so `order-service` then calls `LinkOrderDecision` to attach that
+approval to the order it authorised. Linking is idempotent for the same order and refuses a
+decision that belongs to another account, another order, or is not `approved`. If the link fails,
+order-service releases the reservation and rejects the order with `503 RISK_LINK_FAILED`: an
+approval that cannot be traced to an order is not a valid audit trail.
+
+`projected_drawdown` is recomputed from the order rather than copied from the current figure. The
+evaluator derives peak equity from the account's current drawdown and equity, then marks it down by
+the new order's potential loss. An order that would push the account past its drawdown limit is
+rejected even when the current drawdown is still inside it.
+
+Instrument tick and quantity alignment is enforced in order-service whether or not the risk gate is
+enabled, because alignment is a property of the venue, not of a user's policy.
 
 ## Web Console Delivery
 

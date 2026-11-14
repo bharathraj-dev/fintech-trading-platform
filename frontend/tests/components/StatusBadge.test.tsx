@@ -14,11 +14,14 @@ describe("StatusBadge", () => {
         expect(screen.getByText(value)).toHaveClass("badge", "good");
     });
 
-    it.each(["ERROR", "REJECTED", "CANCELLED", "CLOSED"])("marks %s as bad", (value) => {
-        render(<StatusBadge value={value} />);
+    it.each(["ERROR", "REJECTED", "CANCELLED", "CLOSED", "WARNING", "DEGRADED", "DISCONNECTED", "UNAVAILABLE"])(
+        "marks %s as bad",
+        (value) => {
+            render(<StatusBadge value={value} />);
 
-        expect(screen.getByText(value)).toHaveClass("badge", "bad");
-    });
+            expect(screen.getByText(value)).toHaveClass("badge", "bad");
+        }
+    );
 
     it("leaves unknown states uncoloured", () => {
         render(<StatusBadge value="PENDING_REVIEW" />);
@@ -29,10 +32,10 @@ describe("StatusBadge", () => {
         expect(badge).not.toHaveClass("bad");
     });
 
-    it("matches lowercase engine states", () => {
+    it("treats live engine lifecycle states as good", () => {
         render(<StatusBadge value="partially_filled" />);
 
-        expect(screen.getByText("partially_filled")).toHaveClass("badge");
+        expect(screen.getByText("partially_filled")).toHaveClass("badge", "good");
     });
 
     it("preserves the original casing in the label", () => {

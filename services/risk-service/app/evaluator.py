@@ -68,6 +68,24 @@ def _is_increment_multiple(value: Decimal, increment: Decimal) -> bool:
     return increment > ZERO and value % increment == ZERO
 
 
+def _project_drawdown(current_drawdown: Decimal, account_equity: Decimal, potential_loss: Decimal) -> Decimal:
+    """Drawdown after the new position can lose its full notional.
+
+    Drawdown is a fraction of peak equity, so the peak is recovered from the
+    current equity and drawdown. The new order is then marked down by its notional
+    value, which is the worst case for a spot position and the only projection the
+    evaluator has enough information to defend. Previously the projected value was
+    just the current one, so the limit could only catch a breach that already
+    existed and a large new order never moved it.
+    """
+    if account_equity <= ZERO:
+        return Decimal("1.0000")
+    bounded_drawdown = min(max(current_drawdown, ZERO), Decimal("1"))
+    peak_equity = account_equity if bounded_drawdown >= Decimal("1") else account_equity / (Decimal("1") - bounded_drawdown)
+    projected_equity = max(account_equity - potential_loss, ZERO)
+    return _round_up(Decimal("1") - projected_equity / peak_equity)
+
+
 def evaluate_order(
     order: OrderRiskInput,
     instrument: InstrumentRules,
@@ -152,7 +170,7 @@ def evaluate_order(
     order_value = _round_up(order.quantity * valuation_price)
     projected_exposure = _round_up(order.current_exposure + order_value)
     projected_leverage = _round_up(projected_exposure / order.account_equity)
-    projected_drawdown = order.current_drawdown
+    projected_drawdown = _project_drawdown(order.current_drawdown, order.account_equity, order_value)
     required_margin = _round_up(order_value / policy.maximum_leverage)
 
     if policy.maximum_order_value <= ZERO or order_value > policy.maximum_order_value:

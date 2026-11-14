@@ -85,6 +85,10 @@ def test_unknown_provider_is_rejected_at_the_settings_boundary():
         _settings(kyc_provider="persona")
 
 
+def test_empty_optional_kyc_endpoint_is_omitted():
+    assert _settings(kyc_endpoint="").kyc_endpoint is None
+
+
 def test_webhook_provider_posts_the_application_with_the_api_key():
     recorder = _Recorder(response=httpx.Response(201, json={"id": "vendor_1"}))
     provider = WebhookKycProvider(

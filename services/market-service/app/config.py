@@ -10,6 +10,9 @@ class MarketSettings(ServiceSettings):
     simulator_seed: str = Field(default="fintech-sim-v1", min_length=1, max_length=128)
     tick_interval_seconds: Decimal = Field(default=Decimal("1"), gt=0, le=60)
     grpc_port: int = Field(default=50052, ge=1024, le=65535)
+    # Raw ticks are only read by the rolling 24h statistics, so a week is generous.
+    tick_retention_days: int = Field(default=7, ge=1, le=365)
+    retention_interval_seconds: int = Field(default=3600, ge=60, le=86400)
 
     @field_validator("redis_url")
     @classmethod

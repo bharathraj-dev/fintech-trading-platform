@@ -22,29 +22,82 @@ export default function AdminPage() {
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [kycNotes, setKycNotes] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
+  const [queueFailed, setQueueFailed] = useState(false);
+  const [queueLoading, setQueueLoading] = useState(false);
+  const [kycFailed, setKycFailed] = useState(false);
+  const [kycLoading, setKycLoading] = useState(false);
+  const [eventsFailed, setEventsFailed] = useState(false);
+  const [eventsLoading, setEventsLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const loadQueue = useCallback(async () => {
+    try {
+      setQueue(await api.getPendingWithdrawals());
+      setQueueFailed(false);
+    } catch {
+      setQueueFailed(true);
+    }
+  }, []);
+
+  const loadKycQueue = useCallback(async () => {
+    try {
+      setKycQueue(await api.getKycQueue());
+      setKycFailed(false);
+    } catch {
+      setKycFailed(true);
+    }
+  }, []);
+
+  const loadEvents = useCallback(async () => {
+    try {
+      setEvents(await api.getAuditEvents({ limit: 40 }));
+      setEventsFailed(false);
+    } catch {
+      setEventsFailed(true);
+    }
+  }, []);
 
   const load = useCallback(async () => {
     const profile = await api.getProfile().catch(() => null);
     setRole(profile?.role ?? "trader");
     if (profile?.role === "admin") {
-      const [nextQueue, nextKyc, nextEvents] = await Promise.all([
-        api.getPendingWithdrawals().catch(() => []),
-        api.getKycQueue().catch(() => []),
-        api.getAuditEvents({ limit: 40 }).catch(() => []),
-      ]);
-      setQueue(nextQueue);
-      setKycQueue(nextKyc);
-      setEvents(nextEvents);
+      await Promise.all([loadQueue(), loadKycQueue(), loadEvents()]);
     }
     setLoading(false);
-  }, []);
+  }, [loadEvents, loadKycQueue, loadQueue]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  async function retryQueue() {
+    setQueueLoading(true);
+    try {
+      await loadQueue();
+    } finally {
+      setQueueLoading(false);
+    }
+  }
+
+  async function retryKycQueue() {
+    setKycLoading(true);
+    try {
+      await loadKycQueue();
+    } finally {
+      setKycLoading(false);
+    }
+  }
+
+  async function retryEvents() {
+    setEventsLoading(true);
+    try {
+      await loadEvents();
+    } finally {
+      setEventsLoading(false);
+    }
+  }
 
   async function decide(item: WithdrawalReview, approve: boolean) {
     setBusyId(item.transaction_id);
@@ -131,7 +184,22 @@ export default function AdminPage() {
       {error && <p className="error">{error}</p>}
 
       <div className="grid">
-        <Card title="Withdrawal queue" eyebrow={`${queue.length} awaiting review`}>
+        <Card
+          title="Withdrawal queue"
+          eyebrow={queueFailed ? "Unavailable" : `${queue.length} awaiting review`}
+        >
+          {queueFailed ? (
+            <>
+              <p className="error" role="alert">
+                Could not load the withdrawal queue.
+              </p>
+              <div className="form-row">
+                <Button className="secondary" onClick={retryQueue} disabled={queueLoading}>
+                  {queueLoading ? "Retrying..." : "Try again"}
+                </Button>
+              </div>
+            </>
+          ) : (
           <div className="table-wrap">
             <table>
               <thead>
@@ -196,9 +264,25 @@ export default function AdminPage() {
               </tbody>
             </table>
           </div>
+          )}
         </Card>
 
-        <Card title="KYC queue" eyebrow={`${kycQueue.length} awaiting review`}>
+        <Card
+          title="KYC queue"
+          eyebrow={kycFailed ? "Unavailable" : `${kycQueue.length} awaiting review`}
+        >
+          {kycFailed ? (
+            <>
+              <p className="error" role="alert">
+                Could not load the KYC queue.
+              </p>
+              <div className="form-row">
+                <Button className="secondary" onClick={retryKycQueue} disabled={kycLoading}>
+                  {kycLoading ? "Retrying..." : "Try again"}
+                </Button>
+              </div>
+            </>
+          ) : (
           <div className="table-wrap">
             <table>
               <thead>
@@ -267,9 +351,25 @@ export default function AdminPage() {
               </tbody>
             </table>
           </div>
+          )}
         </Card>
 
-        <Card title="Compliance log" eyebrow="Newest first">
+        <Card
+          title="Compliance log"
+          eyebrow={eventsFailed ? "Unavailable" : "Newest first"}
+        >
+          {eventsFailed ? (
+            <>
+              <p className="error" role="alert">
+                Could not load the compliance log.
+              </p>
+              <div className="form-row">
+                <Button className="secondary" onClick={retryEvents} disabled={eventsLoading}>
+                  {eventsLoading ? "Retrying..." : "Try again"}
+                </Button>
+              </div>
+            </>
+          ) : (
           <div className="table-wrap">
             <table>
               <thead>
@@ -303,6 +403,7 @@ export default function AdminPage() {
               </tbody>
             </table>
           </div>
+          )}
         </Card>
       </div>
     </AppShell>

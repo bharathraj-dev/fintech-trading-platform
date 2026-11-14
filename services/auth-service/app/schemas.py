@@ -83,6 +83,9 @@ class SessionResponse(BaseModel):
     issued_at: datetime
     expires_at: datetime
     revoked_at: datetime | None
+    # True for the session that authenticated this request, so the UI can label it
+    # instead of offering to sign the reader out of the page they are on.
+    current: bool = False
 
 
 class PasswordResetRequest(BaseModel):

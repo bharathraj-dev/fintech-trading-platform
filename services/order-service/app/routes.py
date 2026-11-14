@@ -182,6 +182,53 @@ def _risk_gate(
     return outcome
 
 
+def _validate_against_instrument(
+    instrument: Instrument,
+    quantity: Decimal,
+    prices: list[Decimal | None],
+) -> None:
+    """Reject anything the venue could not represent, before money is reserved.
+
+    The risk service performs the same checks when it is enabled, but it is off by
+    default. Alignment is a property of the instrument, not of a user's risk
+    policy, so it must hold on every order path. Rejected rather than rounded:
+    silently changing a price would fill at a level the trader never asked for.
+    """
+    if quantity < instrument.minimum_order_quantity:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "QUANTITY_BELOW_MINIMUM",
+                "message": f"quantity must be at least {instrument.minimum_order_quantity}",
+            },
+        )
+    if quantity > instrument.maximum_order_quantity:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "QUANTITY_ABOVE_MAXIMUM",
+                "message": f"quantity must be at most {instrument.maximum_order_quantity}",
+            },
+        )
+    if quantity % instrument.quantity_increment != 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "QUANTITY_INCREMENT",
+                "message": f"quantity must be a multiple of {instrument.quantity_increment}",
+            },
+        )
+    for price in prices:
+        if price is not None and price % instrument.price_increment != 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "code": "PRICE_INCREMENT",
+                    "message": f"price must be a multiple of {instrument.price_increment}",
+                },
+            )
+
+
 @router.post("", response_model=OrderResponse, status_code=status.HTTP_201_CREATED)
 def create_order(
     payload: OrderCreateRequest,
@@ -197,6 +244,11 @@ def create_order(
     instrument = session.get(Instrument, payload.instrument_id)
     if not instrument or instrument.status != "active":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Instrument not found or inactive")
+    _validate_against_instrument(
+        instrument,
+        payload.quantity,
+        [payload.limit_price, payload.stop_price, payload.price_protection_price],
+    )
 
     # 2. Check client_order_id idempotency for user
     client_order_id = payload.client_order_id or f"ord_{uuid4().hex[:16]}"
@@ -305,6 +357,47 @@ def create_order(
     )
     session.commit()
     session.refresh(order)
+
+    # 5b. Attach the approved risk decision to the order it authorised. The decision
+    # is recorded by risk-service before the order row exists, so this is a distinct
+    # step. A failed link would leave an approval that cannot be traced to its order,
+    # so unwind rather than submit an order with an unauditable risk trail.
+    if risk and risk.get("decision_id"):
+        linked = client.link_risk_decision(
+            decision_id=UUID(str(risk["decision_id"])),
+            order_id=order_id,
+            account_id=user.id,
+            idempotency_key=idempotency_key,
+            correlation_id=f"corr_{order_id}",
+            user_token=_bearer_token(request),
+        )
+        if not linked:
+            client.release_wallet_reservation(
+                reservation_id=reservation_id,
+                user_id=user.id,
+                idempotency_key=f"release_{order_id}",
+                correlation_id=f"corr_{order_id}",
+            )
+            order.state = "rejected"
+            order.updated_at = datetime.now(timezone.utc)
+            record_audit(
+                session,
+                "order.rejected",
+                actor_user_id=user.id,
+                resource_type="order",
+                resource_id=order_id,
+                correlation_id=order.correlation_id,
+                result="failure",
+                metadata={"reason": "risk_decision_link_failed", "reservation_released": True},
+            )
+            session.commit()
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={"code": "RISK_LINK_FAILED", "message": "The risk decision could not be linked to the order"},
+            )
+        order.risk_decision_id = UUID(str(risk["decision_id"]))
+        session.commit()
+        session.refresh(order)
 
     # 6. Submit to matching engine
     matching_res = client.submit_matching_order(

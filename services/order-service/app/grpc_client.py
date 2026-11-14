@@ -481,5 +481,42 @@ class ServiceIntegrationClient:
             ),
             "failure_message": response.failure_message,
             "policy_version": response.policy_version,
+            "decision_id": response.decision_id or None,
         }
+
+    def link_risk_decision(
+        self,
+        *,
+        decision_id: UUID,
+        order_id: UUID,
+        account_id: UUID,
+        idempotency_key: str,
+        correlation_id: str | None,
+        user_token: str,
+    ) -> bool:
+        """Attach the approved risk decision to the order that was just created."""
+        try:
+            import grpc
+            from generated import risk_pb2, risk_pb2_grpc
+
+            channel = grpc.insecure_channel(self.settings.risk_grpc_target)
+            stub = risk_pb2_grpc.RiskServiceStub(channel)
+            try:
+                response = stub.LinkOrderDecision(
+                    risk_pb2.LinkOrderDecisionRequest(
+                        decision_id=str(decision_id),
+                        account_id=str(account_id),
+                        order_id=str(order_id),
+                        idempotency_key=idempotency_key,
+                        correlation_id=correlation_id or "",
+                    ),
+                    metadata=(("authorization", f"Bearer {user_token}"),),
+                    timeout=3.0,
+                )
+            finally:
+                channel.close()
+            return bool(response.linked)
+        except Exception as error:
+            logger.warning("Risk decision link failed: %s", error)
+            return False
 

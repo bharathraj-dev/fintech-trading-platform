@@ -428,7 +428,12 @@ def list_sessions(
         .where(AuthSession.user_id == auth_session.user_id, AuthSession.revoked_at.is_(None))
         .order_by(desc(AuthSession.issued_at))
     )
-    return [SessionResponse.model_validate(row) for row in session.scalars(stmt)]
+    return [
+        SessionResponse.model_validate(row).model_copy(
+            update={"current": row.id == auth_session.id}
+        )
+        for row in session.scalars(stmt)
+    ]
 
 
 @router.delete("/sessions/{target_session_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -79,6 +79,23 @@ def test_approves_order_and_calculates_exact_margin():
     assert result.required_margin == Decimal("50.0000")
     assert result.projected_exposure == Decimal("200.0000")
     assert result.projected_leverage == Decimal("0.2000")
+    # A 100.0000 notional against 1000.0000 equity is a 10% worst-case drawdown.
+    assert result.projected_drawdown == Decimal("0.1000")
+
+
+def test_projects_drawdown_from_the_new_order_notional():
+    """A large order must move projected drawdown even when the account is at its peak."""
+    result = evaluate_order(
+        make_order(quantity=Decimal("5.0000")),
+        RULES,
+        POLICY,
+        NOW,
+        timedelta(seconds=5),
+    )
+
+    assert result.decision == "rejected"
+    assert result.failure_code == "RISK_FAILURE_CODE_DRAWDOWN_LIMIT"
+    assert result.projected_drawdown == Decimal("0.5000")
 
 
 @pytest.mark.parametrize(

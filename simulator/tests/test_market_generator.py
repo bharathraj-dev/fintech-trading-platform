@@ -54,4 +54,36 @@ def test_candle_starts_new_bucket_and_rejects_unknown_interval():
 
     assert next_bucket.open_time > first.open_time
     with pytest.raises(ValueError):
-        update_candle(None, "1d", datetime.now(timezone.utc), Decimal("1"), Decimal("1"))
+        update_candle(None, "1w", datetime.now(timezone.utc), Decimal("1"), Decimal("1"))
+
+
+def test_daily_candle_buckets_on_utc_midnight():
+    """The live simulator must maintain the same 1d bar the UI and history seeder use."""
+    first = update_candle(
+        None,
+        "1d",
+        datetime(2026, 10, 15, 9, 30, tzinfo=timezone.utc),
+        Decimal("100"),
+        Decimal("1"),
+    )
+    same_day = update_candle(
+        first,
+        "1d",
+        datetime(2026, 10, 15, 20, 0, tzinfo=timezone.utc),
+        Decimal("105"),
+        Decimal("2"),
+    )
+    next_day = update_candle(
+        same_day,
+        "1d",
+        datetime(2026, 10, 16, 0, 0, 1, tzinfo=timezone.utc),
+        Decimal("99"),
+        Decimal("1"),
+    )
+
+    assert first.open_time == datetime(2026, 10, 15, 0, 0, tzinfo=timezone.utc)
+    assert first.close_time == datetime(2026, 10, 16, 0, 0, tzinfo=timezone.utc)
+    assert same_day.open_time == first.open_time
+    assert same_day.close_price == Decimal("105")
+    assert same_day.volume == Decimal("3")
+    assert next_day.open_time == datetime(2026, 10, 16, 0, 0, tzinfo=timezone.utc)

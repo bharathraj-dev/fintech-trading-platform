@@ -19,6 +19,7 @@ from history_seed import (
     align_to_increment,
     load_history_file,
     resolve_history,
+    roll_up_intraday,
     synthetic_history,
 )
 
@@ -234,3 +235,96 @@ def test_roll_up_leaves_the_daily_series_alone_when_it_is_already_current():
     assert roll_up_latest_session(daily, intraday) == daily
     # No intraday archive at all is the common offline case.
     assert roll_up_latest_session(daily, []) == daily
+
+
+def test_roll_up_intraday_buckets_five_minute_bars_on_utc_hours():
+    start = datetime(2026, 10, 27, 9, 30, tzinfo=timezone.utc)
+    intraday = [
+        DailyBar(
+            start + timedelta(minutes=5 * index),
+            Decimal("100") + index,
+            Decimal("110") + index,
+            Decimal("90") + index,
+            Decimal("105") + index,
+            Decimal("10"),
+        )
+        for index in range(12)
+    ]
+
+    hourly = roll_up_intraday(intraday)
+
+    # 09:30-09:55 and 10:00-10:25 are two whole-hour buckets.
+    assert [bar.open_time for bar in hourly] == [
+        datetime(2026, 10, 27, 9, 0, tzinfo=timezone.utc),
+        datetime(2026, 10, 27, 10, 0, tzinfo=timezone.utc),
+    ]
+    first, second = hourly
+    assert first.open_price == Decimal("100")
+    assert first.close_price == Decimal("110")
+    assert first.high_price == Decimal("115")
+    assert first.low_price == Decimal("90")
+    assert first.volume == Decimal("60")
+    assert second.open_price == Decimal("106")
+    assert second.close_price == Decimal("116")
+    assert second.high_price == Decimal("121")
+    assert second.low_price == Decimal("96")
+    assert second.volume == Decimal("60")
+    assert roll_up_intraday([]) == []
+
+
+def test_seed_database_writes_intraday_and_rolls_the_newest_session_up(monkeypatch):
+    """`make seed-history` must seed the same intervals the chart offers.
+
+    The live seeder used to write only the daily series, leaving the 1D and 1W filters
+    with nothing but bars produced since the container last booted.
+    """
+    import history_seed
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    last_daily = datetime(2026, 10, 26, tzinfo=timezone.utc)
+    day = datetime(2026, 10, 27, tzinfo=timezone.utc)
+    daily = [_fake_bar(last_daily)]
+    intraday = [_fake_bar(day + timedelta(minutes=5 * index)) for index in range(2)]
+    instrument = SimpleNamespace(id=uuid4(), symbol="AAPL-USD", price_increment=Decimal("0.01"))
+
+    class _Result:
+        def __init__(self, items):
+            self._items = items
+
+        def all(self):
+            return self._items
+
+    class FakeSession:
+        def scalars(self, statement):
+            return _Result([instrument])
+
+        def rollback(self):
+            pass
+
+    monkeypatch.setattr(history_seed, "resolve_history", lambda symbol, years: (daily, "yahoo"))
+    monkeypatch.setattr(history_seed, "resolve_intraday", lambda symbol: intraday)
+    stored = []
+
+    def fake_store(session, target, bars, replace=False, interval=history_seed.DAILY_INTERVAL):
+        stored.append((interval, list(bars)))
+        return len(bars)
+
+    monkeypatch.setattr(history_seed, "store_bars", fake_store)
+    anchored = []
+    monkeypatch.setattr(
+        history_seed, "anchor_market_state", lambda session, target, bars: anchored.append(list(bars))
+    )
+
+    report = history_seed.seed_database(FakeSession(), years=1)
+
+    assert [interval for interval, _ in stored] == ["1d", "5m", "1h"]
+    # The newest intraday session is folded into a daily bar for that day.
+    assert len(stored[0][1]) == 2
+    assert stored[0][1][-1].open_time == day
+    assert len(stored[1][1]) == 2
+    # Hourly candles are derived from the same 5m bars, not a second upstream request.
+    assert stored[2][1] == roll_up_intraday(intraday)
+    # The live anchor follows whichever series ends last.
+    assert len(anchored[0]) == 4
+    assert report[0]["source"] == "yahoo +2 5m"

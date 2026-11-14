@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppShell } from "../../components/AppShell";
 import { CandlestickChart, type Candle } from "../../components/charts/CandlestickChart";
 import { OrderBook } from "../../components/orderbook/OrderBook";
+import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
 import { Loading } from "../../components/ui/Loading";
 import { StatusBadge } from "../../components/ui/StatusBadge";
@@ -87,6 +88,7 @@ export default function MarketsPage() {
   const [asks, setAsks] = useState<{ price: string; quantity: string }[]>([]);
   const [socketState, setSocketState] = useState<SocketState>("connecting");
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const spec = useMemo(
     () => INTERVALS.find((entry) => entry.id === candleInterval) ?? INTERVALS[1],
@@ -100,22 +102,31 @@ export default function MarketsPage() {
     specRef.current = spec;
   }, [spec]);
 
-  useEffect(() => {
-    async function load() {
-      try {
-        const insts = await api.getInstruments();
-        setInstruments(insts);
-        if (insts.length > 0) {
-          // Functional update: reading selectedInstrument here would make the effect depend
-          // on it and refetch the instrument list on every selection.
-          setSelectedInstrument((current) => current ?? insts[0]);
-        }
-      } finally {
-        setLoading(false);
+  const loadInstruments = useCallback(async () => {
+    try {
+      const insts = await api.getInstruments();
+      setInstruments(insts);
+      if (insts.length > 0) {
+        // Functional update: reading selectedInstrument here would make the load depend
+        // on it and refetch the instrument list on every selection.
+        setSelectedInstrument((current) => current ?? insts[0]);
       }
+      setLoadError(null);
+    } catch {
+      setLoadError("Could not load the instrument board.");
+    } finally {
+      setLoading(false);
     }
-    load();
   }, []);
+
+  useEffect(() => {
+    void loadInstruments();
+  }, [loadInstruments]);
+
+  async function retryLoad() {
+    setLoading(true);
+    await loadInstruments();
+  }
 
   useEffect(() => {
     if (!selectedInstrument) return;
@@ -207,6 +218,18 @@ export default function MarketsPage() {
 
       {loading ? (
         <Loading />
+      ) : loadError ? (
+        <Card title="Markets unavailable" eyebrow="Could not load">
+          <p className="error" role="alert">
+            {loadError}
+          </p>
+          <p className="muted">The live feed is paused until the instrument list loads.</p>
+          <div className="form-row">
+            <Button className="secondary" onClick={retryLoad}>
+              Try again
+            </Button>
+          </div>
+        </Card>
       ) : (
         <>
           <Card title="Instrument board">

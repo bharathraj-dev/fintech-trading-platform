@@ -59,3 +59,37 @@ def test_order_schema_market_order():
         quantity=Decimal("0.5"),
     )
     assert req.type == "market"
+
+
+def _instrument():
+    return SimpleNamespace(
+        price_increment=Decimal("0.01"),
+        quantity_increment=Decimal("0.001"),
+        minimum_order_quantity=Decimal("0.001"),
+        maximum_order_quantity=Decimal("10000"),
+    )
+
+
+def test_increment_validation_accepts_aligned_order():
+    from app.routes import _validate_against_instrument
+
+    _validate_against_instrument(_instrument(), Decimal("1.500"), [Decimal("50000.01")])
+
+
+@pytest.mark.parametrize(
+    ("quantity", "price", "code"),
+    [
+        (Decimal("1.5005"), Decimal("50000.00"), "QUANTITY_INCREMENT"),
+        (Decimal("1.500"), Decimal("50000.005"), "PRICE_INCREMENT"),
+        (Decimal("0.0001"), Decimal("50000.00"), "QUANTITY_BELOW_MINIMUM"),
+        (Decimal("20000"), Decimal("50000.00"), "QUANTITY_ABOVE_MAXIMUM"),
+    ],
+)
+def test_increment_validation_rejects_unaligned_order(quantity, price, code):
+    from app.routes import _validate_against_instrument
+
+    with pytest.raises(HTTPException) as caught:
+        _validate_against_instrument(_instrument(), quantity, [price])
+
+    assert caught.value.status_code == 400
+    assert caught.value.detail["code"] == code

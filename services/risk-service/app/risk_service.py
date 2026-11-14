@@ -126,6 +126,7 @@ def _response_body(response) -> dict:
         "projected_drawdown": response.projected_drawdown.value,
         "policy_version": response.policy_version,
         "correlation_id": response.correlation_id,
+        "decision_id": response.decision_id,
         "evaluated_at_seconds": response.evaluated_at.seconds,
         "evaluated_at_nanos": response.evaluated_at.nanos,
     }
@@ -139,6 +140,7 @@ def _cached_response(body: dict):
         failure_message=body["failure_message"],
         policy_version=body["policy_version"],
         correlation_id=body["correlation_id"],
+        decision_id=body.get("decision_id", ""),
     )
     for field in ("required_margin", "projected_exposure", "projected_leverage", "projected_drawdown"):
         decimal_value = getattr(response, field)
@@ -267,9 +269,13 @@ class RiskServiceServicer(risk_pb2_grpc.RiskServiceServicer):
             if response.failure_code == risk_pb2.RISK_FAILURE_CODE_UNSPECIFIED
             else failure_name
         )
+        decision_id = uuid4()
+        # The decision id travels back to the caller so order-service can attach the
+        # order to this exact approval with LinkOrderDecision.
+        response.decision_id = str(decision_id)
         session.add(
             RiskDecisionRecord(
-                id=uuid4(),
+                id=decision_id,
                 user_id=user_id,
                 order_id=None,
                 decision="approved" if approved else "rejected",
@@ -554,3 +560,62 @@ class RiskServiceServicer(risk_pb2_grpc.RiskServiceServicer):
             logger.exception("Risk policy query failed")
             context.abort(grpc.StatusCode.UNAVAILABLE, "Risk policy service is unavailable")
             return risk_pb2.RiskPolicyResponse()
+
+    def LinkOrderDecision(self, request, context):
+        """Attach an approved risk decision to the order it authorised.
+
+        CheckOrder records its decision before the order row exists, so the link is
+        a second, explicit step once order-service has committed the order. Without
+        it the risk_decisions row can never be traced back to the order it approved.
+        """
+        authenticated = self._authenticate(context)
+        if authenticated is None:
+            return risk_pb2.LinkOrderDecisionResponse()
+        user_id, _ = authenticated
+
+        if len(request.idempotency_key) > 255:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "idempotency_key is too long")
+        try:
+            decision_id = UUID(request.decision_id)
+            account_id = UUID(request.account_id)
+            order_id = UUID(request.order_id)
+        except (ValueError, AttributeError):
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Decision, account, and order identifiers must be UUIDs")
+            return risk_pb2.LinkOrderDecisionResponse()
+        if account_id != user_id:
+            context.abort(grpc.StatusCode.PERMISSION_DENIED, "Decision does not belong to the authenticated account")
+
+        now = datetime.now(timezone.utc)
+
+        def failure(code: str, message: str) -> "risk_pb2.LinkOrderDecisionResponse":
+            return risk_pb2.LinkOrderDecisionResponse(
+                linked=False,
+                failure_code=code,
+                failure_message=message,
+                correlation_id=request.correlation_id,
+            )
+
+        try:
+            with self.session_factory() as session, session.begin():
+                decision = session.get(RiskDecisionRecord, decision_id, with_for_update=True)
+                if decision is None or decision.user_id != user_id:
+                    return failure("RISK_DECISION_NOT_FOUND", "Risk decision was not found for this account")
+                if decision.decision != "approved":
+                    return failure("RISK_DECISION_NOT_APPROVED", "Only an approved decision can be linked to an order")
+                order = session.get(Order, order_id)
+                if order is None or order.user_id != user_id:
+                    return failure("ORDER_NOT_FOUND", "Order was not found for this account")
+                if decision.order_id is not None and decision.order_id != order_id:
+                    return failure("RISK_DECISION_ALREADY_LINKED", "Risk decision is already linked to another order")
+                decision.order_id = order_id
+                order.risk_decision_id = decision_id
+        except SQLAlchemyError:
+            logger.exception("Risk decision link failed")
+            context.abort(grpc.StatusCode.UNAVAILABLE, "Risk decision link is unavailable")
+            return risk_pb2.LinkOrderDecisionResponse()
+
+        return risk_pb2.LinkOrderDecisionResponse(
+            linked=True,
+            correlation_id=request.correlation_id,
+            linked_at=now,
+        )

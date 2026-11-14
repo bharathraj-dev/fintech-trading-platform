@@ -10,7 +10,9 @@ Three sources, tried in order, so the feature never hard-fails:
 Rows land in `market_candles` with interval `1d`, which keeps the chart read path
 identical to the intraday one (`GET /api/market/candles/{id}?interval=1d`). A portable
 archive also carries a few sessions of `5m` bars, which is what the 1D and 1W filters
-on the chart page need to show a real curve instead of the last few live minutes.
+on the chart page need to show a real curve instead of the last few live minutes. Those
+same bars are rolled up into `1h` candles so the 1h filter has five sessions of history
+too.
 """
 
 from __future__ import annotations
@@ -311,6 +313,39 @@ def roll_up_latest_session(daily: list[DailyBar], intraday: list[DailyBar]) -> l
     return [*daily, rolled]
 
 
+def roll_up_intraday(intraday: list[DailyBar], interval: str = "1h") -> list[DailyBar]:
+    """Aggregate 5-minute bars into whole-hour candles.
+
+    The 1h chart asks for 120 bars (five sessions) but the seeder wrote only 5m and
+    daily rows, so that filter showed nothing but the bars the simulator produced since
+    it last booted. Hourly bars are derived from the intraday feed instead of a second
+    upstream request, and buckets align to UTC hours exactly as `CANDLE_INTERVALS` does
+    in the live generator.
+    """
+    if interval != "1h":
+        raise ValueError(f"unsupported intraday roll-up interval: {interval}")
+    if not intraday:
+        return []
+    buckets: dict[datetime, list[DailyBar]] = {}
+    for bar in sorted(intraday, key=lambda item: item.open_time):
+        bucket = bar.open_time.replace(minute=0, second=0, microsecond=0)
+        buckets.setdefault(bucket, []).append(bar)
+    rolled: list[DailyBar] = []
+    for start in sorted(buckets):
+        session_bars = buckets[start]
+        rolled.append(
+            DailyBar(
+                open_time=start,
+                open_price=session_bars[0].open_price,
+                high_price=max(bar.high_price for bar in session_bars),
+                low_price=min(bar.low_price for bar in session_bars),
+                close_price=session_bars[-1].close_price,
+                volume=sum((bar.volume for bar in session_bars), Decimal("0")),
+            )
+        )
+    return rolled
+
+
 def store_bars(
     session: "Session",
     instrument: "Instrument",
@@ -410,14 +445,25 @@ def seed_database(session: "Session", years: int = 15, replace: bool = False) ->
     for instrument in instruments:
         try:
             bars, source = resolve_history(instrument.symbol, years)
+            # The live seeder used to stop at the daily series, so the 1D and 1W chart
+            # filters had nothing but whatever the simulator had produced since boot.
+            # Intraday is best-effort (see resolve_intraday); an empty list just means
+            # the chart keeps using the daily bars and the live tail.
+            intraday = resolve_intraday(instrument.symbol)
+            bars = roll_up_latest_session(bars, intraday)
             rows = store_bars(session, instrument, bars, replace=replace)
-            anchor_market_state(session, instrument, bars)
+            intraday_rows = store_bars(
+                session, instrument, intraday, replace=replace, interval=INTRADAY_INTERVAL
+            )
+            store_bars(session, instrument, roll_up_intraday(intraday), replace=replace, interval="1h")
+            anchor_market_state(session, instrument, bars + intraday)
         except Exception as error:  # one bad symbol must not abort the rest
             logger.exception("history seed failed for %s", instrument.symbol)
             report.append({"symbol": instrument.symbol, "rows": 0, "source": f"error: {error}"})
             session.rollback()
             continue
-        report.append({"symbol": instrument.symbol, "rows": rows, "source": source})
+        note = source if not intraday_rows else f"{source} +{intraday_rows} {INTRADAY_INTERVAL}"
+        report.append({"symbol": instrument.symbol, "rows": rows, "source": note})
     return report
 
 
@@ -506,6 +552,7 @@ def seed_from_file(session: "Session", path: str, replace: bool = False) -> list
         intraday_rows = store_bars(
             session, instrument, entry.intraday, replace=replace, interval=entry.intraday_interval
         )
+        store_bars(session, instrument, roll_up_intraday(entry.intraday), replace=replace, interval="1h")
         # Intraday is usually a session fresher than the daily series (upstream daily
         # bars lag by one session), so anchor on whichever series ends last. Otherwise
         # the live quote restarts from a yesterday close and jumps at the chart's edge.

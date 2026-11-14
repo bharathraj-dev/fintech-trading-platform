@@ -1,4 +1,3 @@
-from uuid import UUID
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -11,6 +10,7 @@ from common.settings import get_settings
 from database.health import check_database_health
 from database.session import create_database_engine
 
+from .auth import AuthError, resolve_user_id
 from .schema import schema
 
 settings = get_settings()
@@ -40,15 +40,16 @@ class GraphQLRequestBody(BaseModel):
 
 @app.post("/graphql")
 async def graphql_endpoint(payload: GraphQLRequestBody, request: Request):
-    user_id = None
-    auth_header = request.headers.get("Authorization", "")
-    if auth_header.startswith("Bearer "):
-        try:
-            token = auth_header[7:]
-            claims = token_manager.decode(token)
-            user_id = UUID(str(claims["sub"]))
-        except Exception:
-            pass
+    try:
+        user_id = resolve_user_id(request.headers.get("Authorization", ""), token_manager)
+    except AuthError as error:
+        # The browser needs a status it can act on: a 200 with empty money fields is
+        # indistinguishable from an account with no positions, so no client ever
+        # refreshed the token.
+        return JSONResponse(
+            status_code=401,
+            content={"detail": {"code": "INVALID_TOKEN", "message": str(error)}},
+        )
 
     with SessionLocal() as session:
         context = {"session": session, "user_id": user_id, "request": request}

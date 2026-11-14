@@ -137,8 +137,10 @@ The auth service's own view of the caller. `/api/users/me` is the trading profil
 ### `GET /api/auth/sessions`
 
 Live sessions for the caller, newest first. Each row carries the session `id`, `issued_at` and
-`expires_at`; deleting one with `DELETE /api/auth/sessions/{id}` revokes that session and its refresh
-tokens. Revoking another user's session is a `403`.
+`expires_at`, plus `current` — true for the session that authenticated this request, so the
+account screen can label it instead of offering to sign the reader out of the page they are on.
+Deleting one with `DELETE /api/auth/sessions/{id}` revokes that session and its refresh tokens.
+Revoking another user's session is a `403`.
 
 ### `POST /api/auth/password-reset/request`
 
@@ -448,7 +450,8 @@ Best bid/ask, last price, volumes, and the current market state.
 
 ### `GET /api/market/candles/{instrument_id}?interval=1m&limit=120`
 
-`interval` ∈ `1m | 5m | 1h`, `limit` ≤ 1000. Returns open/high/low/close/volume per bucket.
+`interval` ∈ `1m | 5m | 1h | 1d`, `limit` ≤ 1000. Returns open/high/low/close/volume per bucket.
+The live simulator maintains all four intervals; `1d` buckets close at 00:00 UTC.
 
 ---
 
@@ -474,6 +477,17 @@ Best bid/ask, last price, volumes, and the current market state.
 
 Flow: eligibility check (account + KYC) → instrument validation → client-order-id replay check →
 wallet reservation → order persistence → matching-engine submission.
+
+Instrument validation runs even when the risk gate is off: `quantity` must be within
+`minimum_order_quantity`/`maximum_order_quantity` and a multiple of `quantity_increment`, and
+every supplied price must be a multiple of `price_increment`. Violations are rejected with `400`
+and `QUANTITY_BELOW_MINIMUM`, `QUANTITY_ABOVE_MAXIMUM`, `QUANTITY_INCREMENT` or `PRICE_INCREMENT`;
+they are never rounded.
+
+When the risk gate is enabled, an approval's `decision_id` is linked to the order before it can
+be submitted. If that link fails, the wallet reservation is released, the order is marked
+`rejected`, and the response is `503 RISK_LINK_FAILED` rather than submitting an order with an
+unauditable risk trail.
 
 `201` → order with `state`, `executed_quantity`, `remaining_quantity`,
 `average_execution_price` and `fills[]`.
@@ -557,8 +571,11 @@ are written to the audit log.
 | GET | `/entries?transaction_id=&ledger_account_id=&limit=` | Inspect posted entries |
 | GET | `/audit` | Entry count and balance audit summary |
 
-`POST /transactions` is idempotent on `transaction_id`: re-posting the same id returns the original
-result. Every transaction must balance per asset (Σ debits = Σ credits).
+`POST /transactions` is idempotent on `transaction_id`: re-posting the same id and the same
+posting (accounts, amounts, directions, `reference_type`, `reference_id`) returns the original
+result. Re-using an id for a different posting is refused with `409 TRANSACTION_ID_REUSED`
+instead of silently reporting a transfer that was never written. Every transaction must balance
+per asset (Σ debits = Σ credits).
 
 ### Tenant scoping
 
@@ -572,7 +589,10 @@ named `user:<users.id>:<asset>:<kind>`; anything else (`system:*`) is platform-o
 | `GET /entries` | only entries on your own accounts | all entries |
 | `POST /transactions` | every referenced account must be yours → else `403 LEDGER_ACCOUNT_FORBIDDEN` | any account |
 
-`GET /audit` is an aggregate health summary and returns the same figures to every authenticated caller.
+`GET /audit` reconciles every transaction by summing credits minus debits per
+`transaction_id`. `status` is `healthy` only when every transaction nets to zero, and
+`unbalanced_transactions_count` counts the ones that do not. A user token is scoped to the
+caller's own accounts; the internal service token sees the whole ledger.
 
 ---
 
@@ -586,17 +606,42 @@ Single endpoint, `application/json`:
 
 Queries: `dashboard`, `positions`, `marketOverview`, `recentExecutions(limit)`.
 Send the bearer token to scope results to the caller; without it, monetary fields are empty.
+A present-but-invalid or expired bearer token is refused with `401
+{"detail": {"code": "INVALID_TOKEN", "message": "…"}}` rather than evaluated anonymously, so
+the browser can refresh and retry instead of rendering an empty dashboard.
 
 ---
 
 ## Ticker Service — `wss://localhost:8443/ws/market`
 
 ```json
-{ "action": "subscribe", "instrument_id": "…" }
+{ "action": "subscribe", "instrument_ids": ["…"], "depth": 1, "from_sequence": 123 }
 ```
 
-Server pushes order-book depth and tick frames for subscribed instruments, sourced from Redis Streams.
-Unknown/inactive instruments close the socket with code `1008`.
+`instrument_ids` is a non-empty list (at most 20, no duplicates). `depth` is fixed at `1`.
+`from_sequence` is optional: omit it to follow the live tail, or send the last `sequence`
+the client processed to resume. A single cursor covers every stream in the subscription, so
+clients that need exact replay should subscribe one instrument at a time.
+
+Server pushes `tick` and `order_book` frames carrying `instrument_id` and `sequence`, and
+acknowledges with `{"type": "subscribed", ...}`. If a resume cursor has already fallen out of
+the Redis stream, the server sends `{"type": "resync_required", ...}` and closes with `1013`;
+reconnect without `from_sequence` to continue. Unknown or inactive instruments close the
+socket with `1008`.
+
+A live connection also accepts:
+
+```json
+{ "action": "unsubscribe", "instrument_ids": ["…"] }
+{ "action": "ping" }
+```
+
+`unsubscribe` acknowledges with `{"type": "unsubscribed", "instrument_ids": [...]}` and stops
+delivery for those instruments while leaving the socket open; with nothing subscribed the
+connection waits for the next control message rather than polling Redis. `ping` answers with
+`{"type": "pong"}`. The server sends `{"type": "heartbeat", "server_time": "…"}` when a
+subscribed stream has been quiet for `heartbeat_interval_ms` (default 15s), so a client can
+tell a live-but-quiet feed from a half-open socket.
 
 ---
 
@@ -693,8 +738,11 @@ Suspended (`status != active`) accounts are always rejected with `403 ACCOUNT_IN
 | `PORTFOLIO_GRPC_TARGET` | order | `portfolio-service:50054` | Portfolio service |
 | `RECONCILIATION_INTERVAL_SECONDS` | portfolio | `300` | How often the position reconciliation pass runs |
 | `RECONCILIATION_ENABLED` | portfolio | `true` | Set to `false` to run position reconciliation only on demand |
+| `TICK_RETENTION_DAYS` | market | `7` | Raw tick rows older than this are pruned |
+| `RETENTION_INTERVAL_SECONDS` | market | `3600` | How often the market retention pass runs |
 | `ORDER_RECONCILIATION_INTERVAL_SECONDS` | order | `60` | How often engine-side order states and their leftover reservations are reconciled |
 | `ORDER_RECONCILIATION_ENABLED` | order | `true` | Set to `false` to reconcile order states only on demand |
+| `HEARTBEAT_INTERVAL_MS` | ticker | `15000` | Heartbeat cadence for a subscribed but quiet market stream |
 | `LLM_API_KEY` | agent | — | Enables the model-backed answer path; unset keeps the deterministic engine |
 | `LLM_BASE_URL` | agent | `https://api.openai.com/v1` | Any OpenAI-compatible `/chat/completions` endpoint |
 | `LLM_MODEL` | agent | `gpt-4o-mini` | Model name, reported back as `provider` |

@@ -1,10 +1,11 @@
 import logging
 from datetime import datetime, timezone
+from decimal import Decimal
 from secrets import compare_digest
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from common.audit import record_audit
@@ -47,6 +48,34 @@ def _user_account_prefix(user: User) -> str:
 def _forbidden(code: str, message: str) -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_403_FORBIDDEN, detail={"code": code, "message": message}
+    )
+
+
+def _entry_signature(ledger_account_id, amount, direction) -> tuple[str, str, str]:
+    return (str(ledger_account_id), str(Decimal(amount).normalize()), direction)
+
+
+def _replay_matches(existing_entries: list[LedgerEntry], payload: PostTransactionRequest) -> bool:
+    """A replayed transaction id must describe the same posting as the original.
+
+    Returning 201 for a reused id with a different body would tell a client its new
+    transfer succeeded when nothing was written. The signature is order-independent
+    because the caller's entry order carries no meaning.
+    """
+    existing = sorted(
+        _entry_signature(entry.ledger_account_id, entry.amount, entry.direction)
+        for entry in existing_entries
+    )
+    incoming = sorted(
+        _entry_signature(item.ledger_account_id, item.amount, item.direction)
+        for item in payload.entries
+    )
+    if existing != incoming:
+        return False
+    first = existing_entries[0]
+    return (
+        first.reference_type == payload.reference_type
+        and first.reference_id == payload.reference_id
     )
 
 
@@ -116,19 +145,24 @@ def post_transaction(
     now = datetime.now(timezone.utc)
 
     # Check if transaction_id was already posted
-    existing_entry = session.scalar(
-        select(LedgerEntry).where(LedgerEntry.transaction_id == tx_id)
+    existing_entries = list(
+        session.scalars(select(LedgerEntry).where(LedgerEntry.transaction_id == tx_id))
     )
-    if existing_entry:
-        count = session.scalar(
-            select(func.count(LedgerEntry.id)).where(LedgerEntry.transaction_id == tx_id)
-        )
+    if existing_entries:
+        if not _replay_matches(existing_entries, payload):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "TRANSACTION_ID_REUSED",
+                    "message": "transaction_id was already used for a different posting",
+                },
+            )
         return PostTransactionResponse(
             transaction_id=tx_id,
             reference_type=payload.reference_type,
             reference_id=payload.reference_id,
-            entries_count=count or len(payload.entries),
-            posted_at=existing_entry.created_at,
+            entries_count=len(existing_entries),
+            posted_at=existing_entries[0].created_at,
         )
 
     # Validate accounts exist and belong to the caller
@@ -213,13 +247,41 @@ def list_entries(
 
 @router.get("/audit", response_model=LedgerAuditResponse)
 def audit_ledger(
+    request: Request,
     user: User = Depends(get_authenticated_user),
     session: Session = Depends(get_session),
 ) -> LedgerAuditResponse:
-    total_entries = session.scalar(select(func.count(LedgerEntry.id))) or 0
+    """Reconcile every transaction and report those whose entries do not net to zero.
+
+    An external caller sees only their own accounts; the internal service token sees
+    the whole ledger. A non-zero net for any transaction means double entry was
+    violated, which is exactly the condition this endpoint used to hardcode away.
+    """
+    internal = _is_internal_service(request)
+    owned_accounts = select(LedgerAccount.id).where(
+        LedgerAccount.account_code.like(f"{_user_account_prefix(user)}%")
+    )
+
+    totals_stmt = select(
+        LedgerEntry.transaction_id,
+        func.sum(
+            case(
+                (LedgerEntry.direction == "credit", LedgerEntry.amount),
+                else_=-LedgerEntry.amount,
+            )
+        ).label("net"),
+    )
+    count_stmt = select(func.count(LedgerEntry.id))
+    if not internal:
+        totals_stmt = totals_stmt.where(LedgerEntry.ledger_account_id.in_(owned_accounts))
+        count_stmt = count_stmt.where(LedgerEntry.ledger_account_id.in_(owned_accounts))
+    totals_stmt = totals_stmt.group_by(LedgerEntry.transaction_id)
+
+    unbalanced = sum(1 for row in session.execute(totals_stmt) if row.net != 0)
+    total_entries = session.scalar(count_stmt) or 0
     return LedgerAuditResponse(
-        status="healthy",
+        status="healthy" if unbalanced == 0 else "unbalanced",
         total_entries=total_entries,
-        unbalanced_transactions_count=0,
+        unbalanced_transactions_count=unbalanced,
         verified_at=datetime.now(timezone.utc),
     )

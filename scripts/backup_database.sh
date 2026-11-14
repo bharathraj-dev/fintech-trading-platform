@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Dump the platform database to a timestamped archive.
 #
-#   make backup                       # not wired yet - call the script directly
-#   PRODUCTION=1 ./scripts/backup_database.sh
+#   make backup
+#   PRODUCTION=1 make backup
 #
 # Run this from the repository root, on the host that owns the stack. It uses
 # `docker compose exec` because Postgres is not published to the host in a way anything

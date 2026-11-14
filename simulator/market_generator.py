@@ -7,7 +7,7 @@ from simulator.instruments import SimulatedInstrument
 from simulator.price_engine import PriceQuote, generate_quote
 
 
-CANDLE_INTERVALS = {"1m": 60, "5m": 300, "1h": 3600}
+CANDLE_INTERVALS = {"1m": 60, "5m": 300, "1h": 3600, "1d": 86400}
 MARKET_TICK_SOURCE = "deterministic-simulator"
 
 

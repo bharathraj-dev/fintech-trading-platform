@@ -12,8 +12,15 @@ The platform uses PostgreSQL with SQLAlchemy 2.0 ORM and Alembic migrations.
 ### 2. Market Data
 - `instruments`: Tradable instruments (e.g. `BTC-USD`, `ETH-USD`, `AAPL-USD`) with base/quote assets and status.
 - `market_states`: Current top-of-book prices (bid, ask, last, spread, volume_24h).
-- `market_ticks`: Immutable history of simulated and matched ticks.
-- `market_candles`: OHLCV aggregated candles across standard timeframes (`1m`, `5m`, `1h`).
+- `market_ticks`: Append-only history of simulated and matched ticks, indexed on `(instrument_id, event_time)`; old rows are removed by retention (below), not rewritten.
+- `market_candles`: OHLCV aggregated candles across standard timeframes (`1m`, `5m`, `1h`, `1d`).
+
+Market data is pruned by the market-service runtime on a schedule (`retention_interval_seconds`,
+default hourly): raw ticks older than `tick_retention_days` (default 7) are deleted, as are `1m`
+candles older than 30 days, `5m` older than 180 days and `1h` older than 730 days. Daily candles
+are never pruned — they are the fallback history once the intraday windows expire. The 24h
+statistics and every chart filter read inside these windows, so pruning removes storage that no
+query reaches.
 
 ### 3. Wallets & Balances
 - `wallet_accounts`: Sub-accounts partitioned by user and asset code.

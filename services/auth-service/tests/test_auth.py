@@ -109,6 +109,8 @@ def test_refresh_needs_no_access_token_and_rotates(client):
     sessions = client.get("/api/auth/sessions", headers={"Authorization": f"Bearer {rotated['access_token']}"})
     assert sessions.status_code == 200
     assert len(sessions.json()) == 1
+    # The account screen labels this row instead of offering to sign itself out.
+    assert sessions.json()[0]["current"] is True
 
 
 def test_replaying_a_spent_refresh_token_kills_the_whole_family(client):

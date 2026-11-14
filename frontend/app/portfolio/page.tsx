@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AppShell } from "../../components/AppShell";
 import { PositionTable } from "../../components/portfolio/PositionTable";
+import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
 import { Loading } from "../../components/ui/Loading";
 import { api } from "../../lib/api";
@@ -19,41 +20,45 @@ export default function PortfolioPage() {
     unrealizedPnl: "0.00",
   });
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  async function loadData() {
-    try {
-      const [walletBalances, gqlRes] = await Promise.all([
-        api.getBalances().catch(() => []),
-        graphqlRequest<{
-          dashboard: {
-            portfolioValue: string;
-            realizedPnl: string;
-            unrealizedPnl: string;
-          };
-          positions: GraphqlPosition[];
-        }>(`
-          query {
-            dashboard {
-              portfolioValue
-              realizedPnl
-              unrealizedPnl
-            }
-            positions {
-              instrumentId
-              symbol
-              quantity
-              averageEntryPrice
-              markPrice
-              marketValue
-              realizedPnl
-              unrealizedPnl
-            }
+  const loadData = useCallback(async () => {
+    const [balancesResult, portfolioResult] = await Promise.allSettled([
+      api.getBalances(),
+      graphqlRequest<{
+        dashboard: {
+          portfolioValue: string;
+          realizedPnl: string;
+          unrealizedPnl: string;
+        };
+        positions: GraphqlPosition[];
+      }>(`
+        query {
+          dashboard {
+            portfolioValue
+            realizedPnl
+            unrealizedPnl
           }
-        `).catch(() => null),
-      ]);
+          positions {
+            instrumentId
+            symbol
+            quantity
+            averageEntryPrice
+            markPrice
+            marketValue
+            realizedPnl
+            unrealizedPnl
+          }
+        }
+      `),
+    ]);
 
-      setBalances(walletBalances);
-      if (gqlRes?.dashboard) {
+    if (balancesResult.status === "fulfilled") {
+      setBalances(balancesResult.value);
+    }
+    if (portfolioResult.status === "fulfilled") {
+      const gqlRes = portfolioResult.value;
+      if (gqlRes.dashboard) {
         setMetrics({
           portfolioValue: gqlRes.dashboard.portfolioValue,
           totalExposure: gqlRes.dashboard.portfolioValue,
@@ -61,7 +66,7 @@ export default function PortfolioPage() {
           unrealizedPnl: gqlRes.dashboard.unrealizedPnl,
         });
       }
-      if (gqlRes?.positions) {
+      if (gqlRes.positions) {
         setPositions(
           gqlRes.positions.map((p) => ({
             instrument_id: p.instrumentId,
@@ -75,16 +80,26 @@ export default function PortfolioPage() {
           }))
         );
       }
-    } finally {
-      setLoading(false);
     }
-  }
+
+    const failed = [
+      balancesResult.status === "rejected" ? "wallet balances" : null,
+      portfolioResult.status === "rejected" ? "portfolio" : null,
+    ].filter((part): part is string => part !== null);
+    setLoadError(failed.length > 0 ? `Could not load ${failed.join(" or ")}.` : null);
+    setLoading(false);
+  }, []);
 
   useEffect(() => {
-    loadData();
+    void loadData();
     const interval = setInterval(loadData, 5000);
     return () => clearInterval(interval);
-  }, []);
+  }, [loadData]);
+
+  async function retryLoad() {
+    setLoading(true);
+    await loadData();
+  }
 
   return (
     <AppShell>
@@ -98,6 +113,18 @@ export default function PortfolioPage() {
 
       {loading ? (
         <Loading />
+      ) : loadError ? (
+        <Card title="Portfolio unavailable" eyebrow="Could not load">
+          <p className="error" role="alert">
+            {loadError}
+          </p>
+          <p className="muted">Nothing was changed. Try again, or sign out and back in.</p>
+          <div className="form-row">
+            <Button className="secondary" onClick={retryLoad}>
+              Try again
+            </Button>
+          </div>
+        </Card>
       ) : (
         <>
           <div className="grid grid-4">

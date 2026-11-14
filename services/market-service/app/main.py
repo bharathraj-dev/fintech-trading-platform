@@ -73,6 +73,8 @@ def serve() -> None:
         redis_client=redis_client,
         seed=settings.simulator_seed,
         tick_interval_seconds=settings.tick_interval_seconds,
+        tick_retention_days=settings.tick_retention_days,
+        retention_interval_seconds=settings.retention_interval_seconds,
     )
     runtime.seed_catalog()
 

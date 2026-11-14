@@ -90,7 +90,7 @@ export default function LoginPage() {
             <input
               className="input"
               type="password"
-              minLength={8}
+              minLength={registering ? 12 : 1}
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
