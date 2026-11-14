@@ -102,7 +102,7 @@ class ServiceSettings(BaseSettings):
     @field_validator("kyc_endpoint")
     @classmethod
     def validate_kyc_endpoint(cls, value: str | None) -> str | None:
-        if value is None:
+        if value is None or not value.strip():
             return None
         normalized = value.strip().rstrip("/")
         if not normalized.startswith(("http://", "https://")):

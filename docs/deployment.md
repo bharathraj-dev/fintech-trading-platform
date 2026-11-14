@@ -111,9 +111,9 @@ the overlay, point the load balancer at the host's 8080/8443, and put real certi
 Two scripts, both run from the repository root:
 
 ```bash
-./scripts/backup_database.sh                    # writes backups/northstar-<utc>.dump
-PRODUCTION=1 ./scripts/backup_database.sh       # same, with the prod overlay
-./scripts/restore_database.sh backups/northstar-20261103T024500Z.dump
+make backup                                      # writes backups/northstar-<utc>.dump
+PRODUCTION=1 make backup                         # same, with the prod overlay
+make restore FILE=backups/northstar-20261103T024500Z.dump
 ```
 
 `backup_database.sh` pipes `pg_dump -Fc` out of the container, then verifies the archive's
@@ -221,7 +221,12 @@ Not needed until the single host is the bottleneck, and worth knowing before the
 |---|---|
 | Single host, single replica per service | A host failure is an outage; the restart policy covers a process crash, not a machine |
 | No PITR | Worst case data loss equals time since the last dump |
-| `tls-proxy` and `docker-compose.prod.yml` are unverified by a live engine | This session could not run Docker; validate with `docker compose config` before relying on them |
+| `tls-proxy` uses Let's Encrypt and requires a reachable public DNS name | A LAN-only or DNS-unavailable deployment cannot obtain a browser-trusted certificate |
 | No WAF or DDoS protection | Rate limits at the edge are the only shield |
 | No log aggregation | Container logs are local and lost when a container is replaced |
 | No blue/green | A deploy has a few seconds of 502 while containers restart |
+
+The local Compose topology, database migrations, service health checks, five cross-service
+contract suites, and the HTTPS edge have been exercised with Docker. A cloud deployment must
+still be validated on its target host because DNS, managed TLS, secrets, and network policy are
+environment-specific.
