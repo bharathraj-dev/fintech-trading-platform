@@ -12,6 +12,9 @@ If the budget is zero rather than small, [`docs/free-tier-deployment.md`](free-t
 covers the same topology on Oracle Cloud's Always Free tier with a Cloudflare Tunnel in front
 of it, including the installable web app and the mobile client.
 
+For the failure modes rather than the topology - point-in-time recovery, log aggregation,
+health-gated deploys and what is still missing - see [`docs/hardening.md`](hardening.md).
+
 ---
 
 ## 1. Shape of the deployment
@@ -58,6 +61,9 @@ renew. Use one front door or the other, not both.
 - Inbound 80 and 443 open to the internet for the ACME challenge
 - A DNS A/AAAA record for the hostname you intend to serve
 - Outbound HTTPS, for GHCR pulls and mail delivery
+
+With the hardening overlay add roughly 1 GB of RAM and a few GB of disk for Loki, Promtail and
+the WAL archive, plus an S3-compatible bucket for point-in-time recovery.
 
 The first two disappear with the Cloudflare Tunnel overlay: it needs outbound only, and the
 public hostname points at Cloudflare rather than at the host.
@@ -182,7 +188,14 @@ trusting that `up -d` succeeded. A container that was created is not a container
 
 ### Rolling back
 
-Images are tagged with the commit sha, so a rollback is the same command with the previous tag:
+`scripts/deploy.sh` does this for you: it refuses to deploy a mutable tag, records the tag that
+was live, gates on the edge's `/health`, and redeploys that previous tag if anything fails.
+
+```bash
+IMAGE_TAG=sha-abc1234 ./scripts/deploy.sh
+```
+
+By hand, a rollback is the same command with the previous tag:
 
 ```bash
 ssh <host> "cd <path> && IMAGE_REGISTRY=ghcr.io/<owner>/<repo> IMAGE_TAG=<previous-sha> \
@@ -232,12 +245,13 @@ Not needed until the single host is the bottleneck, and worth knowing before the
 | Limitation | Consequence |
 |---|---|
 | Single host, single replica per service | A host failure is an outage; the restart policy covers a process crash, not a machine |
-| No PITR | Worst case data loss equals time since the last dump |
+| No PITR unless the hardening overlay is on | Without WAL archiving, worst-case data loss equals time since the last dump; with it, seconds |
 | `tls-proxy` uses Let's Encrypt and requires a reachable public DNS name | A LAN-only or DNS-unavailable deployment cannot obtain a browser-trusted certificate |
 | No WAF or DDoS protection | Rate limits at the edge are the only shield |
-| No log aggregation | Container logs are local and lost when a container is replaced |
+| No log aggregation unless the hardening overlay is on | Container logs are local and lost when a container is replaced |
 | No blue/green | A deploy has a few seconds of 502 while containers restart |
 | `docker-compose.cloudflare.yml` adds WAF, DDoS and a real certificate at no cost, but makes Cloudflare a dependency | A Cloudflare outage or a tunnel credential problem is a platform outage; there is no second ingress |
+| No TLS to Postgres or Redis | Datastore traffic is unencrypted on the Docker bridge; the ports are unpublished and the networks are internal |
 
 The local Compose topology, database migrations, service health checks, five cross-service
 contract suites, and the HTTPS edge have been exercised with Docker. A cloud deployment must

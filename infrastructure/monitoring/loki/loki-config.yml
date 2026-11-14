@@ -1,0 +1,51 @@
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9096
+
+# Single-binary, filesystem-backed: there is no object store to pay for and nothing to
+# run besides Loki itself. Retention is enforced by the compactor rather than by deleting
+# files by hand.
+common:
+  path_prefix: /loki
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+
+schema_config:
+  configs:
+    - from: 2024-01-01
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+limits_config:
+  # Seven days is the retention the free tier can hold for a stack this size. Longer
+  # needs an object store; this is a deliberate ceiling, not a default nobody chose.
+  retention_period: 168h
+  reject_old_samples: true
+  reject_old_samples_max_age: 168h
+  max_query_series: 5000
+  # A chatty service can otherwise fill the disk with one label combination. The
+  # ingestion limit is a backstop, not a tuning knob.
+  ingestion_rate_mb: 8
+  ingestion_burst_size_mb: 16
+
+compactor:
+  working_directory: /loki/compactor
+  retention_enabled: true
+  delete_request_store: filesystem
+
+# Nothing is scraped from a browser or a third party, and the port is published on
+# 127.0.0.1 only.
+analytics:
+  reporting_enabled: false

@@ -1,0 +1,76 @@
+# Hardening overlay: point-in-time recovery and log aggregation.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml \
+#                  -f docker-compose.cloudflare.yml -f docker-compose.hardening.yml up -d
+#
+# It is an overlay rather than a change to the base file for one reason: every item here
+# needs a credential or a host path that a developer machine does not have, and a default
+# `make up` that demands an R2 key would be unusable. The ordinary stack is untouched.
+#
+# Two things this file does NOT do, because they cannot be done in a Compose file:
+#   * a managed database with a provider SLA - WAL archiving gives you recovery, not
+#     failover (see docs/hardening.md);
+#   * TLS to the database - the datastores are on an internal network with no published
+#     port, and enabling it needs a certificate on the server and a verified client, which
+#     is a separate step with its own runbook.
+
+services:
+  # PITR. Postgres keeps running exactly as before; the archive_command additionally ships
+  # every recycled WAL segment to the configured object store. A recovery is then to any
+  # second inside the retention window, not to the last nightly dump.
+  postgres:
+    image: ${IMAGE_REGISTRY:-northstar}/postgres:${IMAGE_TAG:-local}
+    build:
+      context: ./infrastructure/postgres
+    environment:
+      # pgBackRest reads these as PGBACKREST_REPO1_*: the credentials stay out of the
+      # image and out of pgbackrest.conf. R2 and B2 are both S3-compatible.
+      PGBACKREST_REPO1_S3_BUCKET: ${PITR_BUCKET:?set PITR_BUCKET to the backup bucket}
+      PGBACKREST_REPO1_S3_ENDPOINT: ${PITR_ENDPOINT:?set PITR_ENDPOINT, e.g. https://<account>.r2.cloudflarestorage.com}
+      PGBACKREST_REPO1_S3_REGION: ${PITR_REGION:-auto}
+      PGBACKREST_REPO1_S3_KEY: ${PITR_ACCESS_KEY:?set PITR_ACCESS_KEY}
+      PGBACKREST_REPO1_S3_KEY_SECRET: ${PITR_SECRET_KEY:?set PITR_SECRET_KEY}
+      PGBACKREST_REPO1_S3_URI_STYLE: ${PITR_URI_STYLE:-path}
+    # The tuning and archiving settings live in one file the container reads at start.
+    # This is also the first time postgresql.conf is mounted: the base file never did, so
+    # the file existed and had no effect.
+    command: [ "postgres", "-c", "config_file=/etc/postgresql/postgresql.conf" ]
+    volumes:
+      - ./infrastructure/postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - postgres_data:/var/lib/postgresql/data
+
+  # YAML anchors are per-document, so an overlay cannot reference `*service-policy`. The
+  # restart policy and memory limit are inherited from the base file because Compose merges
+  # a service definition rather than replacing it.
+  loki:
+    image: grafana/loki:3.2.1
+    command: [ "-config.file=/etc/loki/loki-config.yml" ]
+    volumes:
+      - ./infrastructure/monitoring/loki:/etc/loki:ro
+      - loki_data:/loki
+    ports:
+      - "127.0.0.1:3100:3100"
+    healthcheck:
+      test: [ "CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:3100/ready" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - metrics_private
+
+  promtail:
+    image: grafana/promtail:3.2.1
+    command: [ "-config.file=/etc/promtail/config.yml" ]
+    volumes:
+      - ./infrastructure/monitoring/promtail:/etc/promtail:ro
+      # The Docker json-file log files. Read-only, and no Docker socket: mounting the
+      # socket would hand this container root on the host.
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+    depends_on:
+      loki:
+        condition: service_healthy
+    networks:
+      - metrics_private
+
+volumes:
+  loki_data:

@@ -1,0 +1,14 @@
+apiVersion: 1
+
+# Provisioned alongside the Prometheus datasource so Grafana's Explore view has both
+# metrics and the container logs that explain them. The URL is the Compose DNS name; the
+# port is never published to the host.
+datasources:
+  - name: Loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    isDefault: false
+    editable: false
+    jsonData:
+      maxLines: 1000
