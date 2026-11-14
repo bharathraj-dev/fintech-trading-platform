@@ -47,6 +47,10 @@ RUN addgroup -g 10001 -S nodejs && adduser -u 10001 -S nextjs -G nodejs
 
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+# `output: "standalone"` traces only the server bundle, so public/ has to be copied
+# explicitly. Without it the web app manifest, the service worker and the install
+# icons 404 in the container even though they exist in the repository.
+COPY --from=builder --chown=nextjs:nodejs /app/public ./public
 
 USER nextjs
 EXPOSE 3000

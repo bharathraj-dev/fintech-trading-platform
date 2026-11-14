@@ -1,0 +1,39 @@
+# Cloudflare Tunnel overlay: the $0 way to put the platform on the public internet.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml \
+#                  -f docker-compose.cloudflare.yml up -d
+#
+# Why this exists. A tunnel is an outbound connection from the host to Cloudflare's edge.
+# That buys four things a self-hosted TLS terminator cannot, at no cost:
+#
+#   * no inbound ports at all, so no security-group or firewall work, and nothing on the
+#     host is exposed to a scanner before the application is ready;
+#   * a real certificate for a real hostname, issued and renewed by Cloudflare;
+#   * free unmetered bandwidth, DDoS absorption and a WAF in front of the origin;
+#   * the origin stays private - the hostname resolves to Cloudflare, never to the VM.
+#
+# Cloudflare terminates TLS and forwards to nginx's TLS listener over `edge_public` with
+# certificate verification off, because the certificate between Cloudflare and nginx is the
+# development CA's. That leg never leaves the Docker bridge.
+#
+# Configure the public hostname in the Cloudflare Zero Trust dashboard: Tunnels -> your
+# tunnel -> Public Hostname -> `https://nginx:8443`, with "No TLS Verify" enabled. The
+# dashboard holds the routing; this file only runs the connector.
+
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:2025.5.0
+    restart: unless-stopped
+    # --no-autoupdate keeps the running connector on the version that was tested: a
+    # connector that upgrades itself under load is a deployment nobody can reproduce.
+    command: ["tunnel", "--no-autoupdate", "run", "--token", "${TUNNEL_TOKEN:?set TUNNEL_TOKEN in .env}"]
+    networks:
+      - edge_public
+    depends_on:
+      nginx:
+        condition: service_healthy
+
+  # Behind a tunnel there is no public TLS terminator to run. Caddy stays defined so a
+  # direct-IP deployment can still have one with `--profile caddy`.
+  tls-proxy:
+    profiles: ["caddy"]

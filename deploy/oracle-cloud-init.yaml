@@ -1,0 +1,102 @@
+#cloud-config
+# Bootstrap an Oracle Cloud Always Free VM as a Northstar host.
+#
+# Launch it as user data:
+#   Instances -> Create instance -> Image: Canonical Ubuntu 24.04
+#   Shape: VM.Standard.A1.Flex (4 OCPU / 24 GB) -> Always Free
+#   Add your SSH key, then paste this file as "user data" (Advanced -> Cloud-init).
+#   Finish with docs/free-tier-deployment.md from step 3.
+#
+# What this deliberately does not do: clone the repository, write secrets, or start the
+# stack. Those need a repository URL, a domain and a database password that do not belong
+# in a shared boot script, and a half-configured stack that crash-loops on every boot is
+# harder to diagnose than one that is simply not running. The units below are installed
+# but left disabled until /opt/northstar/app/.env exists.
+
+package_update: true
+
+packages:
+  - ca-certificates
+  - curl
+  - git
+  - gnupg
+  - make
+  - unattended-upgrades
+  - ufw
+
+write_files:
+  # Twenty-odd containers on the default json-file driver with no rotation will fill the
+  # boot volume, and Postgres is the first thing to die when it does. This is the single
+  # most common way a small host takes itself down.
+  - path: /etc/docker/daemon.json
+    permissions: "0644"
+    content: |
+      {
+        "log-driver": "json-file",
+        "log-opts": { "max-size": "10m", "max-file": "3" }
+      }
+
+  - path: /etc/systemd/system/northstar.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Northstar paper-trading platform
+      Requires=docker.service
+      After=docker.service network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      WorkingDirectory=/opt/northstar/app
+      ExecStart=/usr/bin/docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.cloudflare.yml up -d --remove-orphans
+      ExecStop=/usr/bin/docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.cloudflare.yml down
+      TimeoutStartSec=0
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /etc/systemd/system/northstar-backup.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Northstar nightly database backup
+      After=northstar.service
+
+      [Service]
+      Type=oneshot
+      WorkingDirectory=/opt/northstar/app
+      Environment=PRODUCTION=1
+      ExecStart=/usr/bin/make backup
+
+  # Persistent=true runs a missed backup on the next boot: a host that was off at 02:30
+  # still gets a dump, which is the difference between a retention policy and a hope.
+  - path: /etc/systemd/system/northstar-backup.timer
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Nightly Northstar database backup
+
+      [Timer]
+      OnCalendar=*-*-* 02:30:00
+      Persistent=true
+      RandomizedDelaySec=10m
+
+      [Install]
+      WantedBy=timers.target
+
+runcmd:
+  # Docker's apt repository rather than the distro package: the compose plugin and the
+  # API version the stack is tested against both come from here.
+  - curl -fsSL https://get.docker.com -o /tmp/get-docker.sh
+  - sh /tmp/get-docker.sh
+  - systemctl enable --now docker
+  - systemctl daemon-reload
+  - usermod -aG docker ubuntu
+  # Only SSH is opened. Behind a Cloudflare Tunnel there is no inbound web traffic at all,
+  # so there is nothing else to allow and no port for a scanner to find.
+  - ufw allow OpenSSH
+  - ufw --force enable
+  - unattended-upgrade --dry-run
+
+final_message: "Northstar host ready after $UPTIME seconds. Next: docs/free-tier-deployment.md step 3."

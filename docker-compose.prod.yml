@@ -50,8 +50,16 @@ services:
     <<: *production-environment
   market-service:
     <<: *production-environment
+  # The WebSocket handshake is checked against the browser's Origin. The development
+  # default only allows the local TLS edge, so on a real hostname every live feed would be
+  # rejected at upgrade time - after a successful login, which is the worst moment to find
+  # out. The console origin is deliberately not carried over: in production the browser is
+  # on the public hostname.
   ticker-service:
-    <<: *production-environment
+    environment:
+      ENVIRONMENT: production
+      ALLOWED_ORIGINS: https://${PUBLIC_HOSTNAME:?set PUBLIC_HOSTNAME to the public domain}
+
   agent-service:
     <<: *production-environment
   matching-engine:

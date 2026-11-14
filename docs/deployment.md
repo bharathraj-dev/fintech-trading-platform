@@ -8,6 +8,10 @@ current stage rather than an omission - a paper-trading simulator with a handful
 not need an orchestrator, and an orchestrator nobody has practised with is a liability on the
 day something breaks.
 
+If the budget is zero rather than small, [`docs/free-tier-deployment.md`](free-tier-deployment.md)
+covers the same topology on Oracle Cloud's Always Free tier with a Cloudflare Tunnel in front
+of it, including the installable web app and the mobile client.
+
 ---
 
 ## 1. Shape of the deployment
@@ -39,6 +43,11 @@ Two things about this diagram decide the rest of the document:
 Both are solved by `tls-proxy`: a Caddy container that owns ports 80/443, obtains a real
 certificate, and forwards to `nginx:8443` over the private `edge_public` network.
 
+`docker-compose.cloudflare.yml` solves both differently: a `cloudflared` sidecar makes an
+outbound connection to Cloudflare, which terminates TLS at its edge and forwards to
+`nginx:8443`. There are then no inbound ports at all, no ACME challenge, and no certificate to
+renew. Use one front door or the other, not both.
+
 ---
 
 ## 2. Host requirements
@@ -49,6 +58,9 @@ certificate, and forwards to `nginx:8443` over the private `edge_public` network
 - Inbound 80 and 443 open to the internet for the ACME challenge
 - A DNS A/AAAA record for the hostname you intend to serve
 - Outbound HTTPS, for GHCR pulls and mail delivery
+
+The first two disappear with the Cloudflare Tunnel overlay: it needs outbound only, and the
+public hostname points at Cloudflare rather than at the host.
 
 Database-backed test suites must run **inside** a container: Postgres is not published. On the
 host you get the migrations, the image, and `docker compose exec -T <service> python -m pytest`.
@@ -225,6 +237,7 @@ Not needed until the single host is the bottleneck, and worth knowing before the
 | No WAF or DDoS protection | Rate limits at the edge are the only shield |
 | No log aggregation | Container logs are local and lost when a container is replaced |
 | No blue/green | A deploy has a few seconds of 502 while containers restart |
+| `docker-compose.cloudflare.yml` adds WAF, DDoS and a real certificate at no cost, but makes Cloudflare a dependency | A Cloudflare outage or a tunnel credential problem is a platform outage; there is no second ingress |
 
 The local Compose topology, database migrations, service health checks, five cross-service
 contract suites, and the HTTPS edge have been exercised with Docker. A cloud deployment must
