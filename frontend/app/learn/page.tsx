@@ -37,6 +37,24 @@ export default function LearnPage() {
                 </p>
             </Card>
 
+            <div style={{ marginTop: 16 }}>
+                <Card title="Stuck? Ask the assistant">
+                    <p className="muted">
+                        The assistant reads your actual paper account, and it has written procedures for the things that
+                        commonly go wrong rather than improvising an answer. Questions it handles:
+                    </p>
+                    <ul className="lesson-list">
+                        <li>My order is not filling — what do I check?</li>
+                        <li>I did not receive the verification email</li>
+                        <li>Why is my cash locked, and how do I get it back?</li>
+                        <li>How do I reset my password or delete my account?</li>
+                    </ul>
+                    <a className="button secondary" href="/assistant">
+                        Open the assistant →
+                    </a>
+                </Card>
+            </div>
+
             <div style={{ marginTop: 16 }} className="stack">
                 {LESSONS.map((lesson, index) => {
                     const expanded = open === lesson.id;

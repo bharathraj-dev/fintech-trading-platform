@@ -121,7 +121,9 @@ def chat(payload: ChatRequest, request: Request, user: User = Depends(get_authen
     local = build_answer(intent, payload.message, snapshot, stats, symbol)
     balances, positions, orders, instrument_line = _context_lines(snapshot, stats)
 
-    answer = complete(settings, build_context_block(balances, positions, orders, instrument_line), payload.message)
+    # Troubleshooting answers are authored procedures, and a model paraphrasing one is
+    # how a user ends up following a step that does not exist. Serve them verbatim.
+    answer = complete(settings, build_context_block(balances, positions, orders, instrument_line), payload.message) if intent != "faq" else None
     provider = settings.llm_model if answer else "local-engine"
     if answer is None:
         answer = local.text

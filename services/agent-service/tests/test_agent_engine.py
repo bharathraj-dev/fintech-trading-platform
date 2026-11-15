@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from app.engine import build_answer, classify
+from app.faq import FAQ_ENTRIES, render_faq
 from app.tools import AccountSnapshot, BalanceLine, InstrumentStats, OrderLine, PositionLine
 
 
@@ -67,3 +68,53 @@ def test_empty_account_does_not_invent_balances():
 def test_unknown_question_returns_guided_help():
     answer = build_answer("help", "what is the weather", AccountSnapshot(), None, None)
     assert "What is my balance?" in answer.text
+
+
+def test_troubleshooting_questions_route_to_the_faq():
+    assert classify("I can't log in") == "faq"
+    assert classify("my order was rejected, what do I do?") == "faq"
+    assert classify("prices are not updating") == "faq"
+    assert classify("where did my deposit go?") == "faq"
+
+
+def test_troubleshooting_beats_a_shorter_account_keyword():
+    # "order" alone is the order-history intent; the specific complaint must win.
+    assert classify("my order is stuck") == "faq"
+    assert classify("my balance is zero") == "faq"
+
+
+def test_account_and_market_questions_are_not_captured_by_the_faq():
+    assert classify("What is my balance?") == "portfolio"
+    assert classify("show my recent orders") == "orders"
+    assert classify("How should I size a position?") == "risk"
+    assert classify("how has AAPL performed over 15 years?") == "instrument"
+
+
+def test_curly_apostrophes_still_match():
+    assert classify("I can\u2019t log in") == "faq"
+
+
+def test_faq_answer_is_a_procedure_with_a_page_pointer():
+    answer = build_answer("faq", "my order is not filling", _snapshot(), _stats(), None)
+    assert "limit order" in answer.text
+    assert "1. " in answer.text
+    assert "**Orders**" in answer.text
+    assert answer.tools == ["learning.faq.order-not-filling"]
+
+
+def test_every_faq_entry_renders_a_numbered_procedure():
+    for entry in FAQ_ENTRIES:
+        text = render_faq(entry)
+        assert entry.answer.strip(), entry.id
+        assert entry.steps, entry.id
+        assert f"1. {entry.steps[0]}" in text, entry.id
+        assert entry.question in text, entry.id
+        assert entry.page, entry.id
+
+
+def test_faq_headings_do_not_double_their_punctuation():
+    for entry in FAQ_ENTRIES:
+        text = render_faq(entry)
+        assert ".." not in text, entry.id
+        assert "?." not in text, entry.id
+        assert "!" + "." not in text, entry.id

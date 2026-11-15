@@ -49,4 +49,28 @@ describe("learning curriculum", () => {
             expect(levels, resource.href).toContain(resource.level);
         }
     });
+
+    it("covers mechanics, cost and behaviour, not just definitions", () => {
+        expect(LESSONS.length).toBeGreaterThanOrEqual(10);
+        const ids = new Set(LESSONS.map((lesson) => lesson.id));
+        for (const id of ["order-types", "costs-and-slippage", "why-retail-loses", "cash-locks", "trade-journal"]) {
+            expect(ids.has(id), id).toBe(true);
+        }
+    });
+
+    it("gives every lesson real prose rather than a stub", () => {
+        for (const lesson of LESSONS) {
+            for (const paragraph of lesson.body) {
+                expect(paragraph.length, lesson.id).toBeGreaterThan(80);
+            }
+        }
+    });
+
+    it("curates enough video channels to be worth the section", () => {
+        const videos = RESOURCES.filter((resource) => resource.kind === "video");
+        expect(videos.length).toBeGreaterThanOrEqual(10);
+        for (const video of videos) {
+            expect(video.href.startsWith("https://www.youtube.com/@"), video.title).toBe(true);
+        }
+    });
 });

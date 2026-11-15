@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .faq import FAQ_ENTRIES, match_faq, render_faq
 from .tools import AccountSnapshot, InstrumentStats
+
+FAQ_KEYWORDS: tuple[str, ...] = tuple(keyword for entry in FAQ_ENTRIES for keyword in entry.keywords)
 
 INTENTS: dict[str, tuple[str, ...]] = {
     "portfolio": ("balance", "cash", "money", "portfolio", "account", "how much", "equity", "buying power", "holding", "positions"),
@@ -32,6 +35,10 @@ INTENTS: dict[str, tuple[str, ...]] = {
     "learn": ("learn", "beginner", "start", "tutorial", "what is a stock", "market work", "explain", "teach"),
     "instrument": ("price", "history", "chart", "candle", "volatility", "how has", "performance"),
     "help": ("help", "can you", "what do you do", "who are you", "commands"),
+    # Last on purpose: ties in the longest-match loop keep the earlier intent, so a
+    # troubleshooting phrase only wins when it is genuinely more specific than the
+    # account or market keyword it competes with.
+    "faq": FAQ_KEYWORDS,
 }
 
 
@@ -48,7 +55,10 @@ def classify(message: str, symbol_hint: str | None = None) -> str:
     best, best_score = "help", 0
     for intent, keywords in INTENTS.items():
         for keyword in keywords:
-            if keyword in text and len(keyword) > best_score:
+            # A tie goes to the troubleshooting intent: "my order is stuck" and
+            # "my order" are the same length, and the complaint is the useful reading.
+            # `faq` is last in INTENTS, so the tie only ever breaks towards it.
+            if keyword in text and (len(keyword) > best_score or (len(keyword) == best_score and intent == "faq")):
                 best, best_score = intent, len(keyword)
     # Only a message with no intent keyword at all falls back to the mentioned symbol.
     # Comparing against a fixed keyword length here made "show my orders for AAPL"
@@ -82,6 +92,11 @@ def build_answer(
     stats: InstrumentStats | None,
     symbol: str | None,
 ) -> Answer:
+    if intent == "faq":
+        entry = match_faq(message)
+        if entry is not None:
+            return Answer(render_faq(entry), intent, [f"learning.faq.{entry.id}"])
+
     if intent == "portfolio":
         if not snapshot.balances:
             return Answer(
@@ -155,8 +170,12 @@ def build_answer(
 
     if intent == "learn":
         return Answer(
-            "Start on the **Learn** page: six short lessons covering what a market is, how a price forms, "
-            "where profit actually comes from, reading a chart, risk and position sizing, and a 30-day plan.\n\n"
+            "Start on the **Learn** page: eleven short lessons covering what a market is, how a price forms, "
+            "the order types and time-in-force choices, what a trade actually costs, where profit comes from, "
+            "why most people who trade lose, reading a chart, risk and position sizing, why cash gets locked, "
+            "keeping a journal, and a 30-day plan.\n\n"
+            "If something is not working — sign-in, verification mail, funding, an order that will not fill — "
+            "ask me about that instead; I have written procedures for the common ones.\n\n"
             "Then open **History** to see 15 years of daily bars with the real drawdown on each instrument, "
             "and **Markets** to watch the order book update live.",
             intent,
@@ -171,12 +190,16 @@ def build_answer(
         )
 
     return Answer(
-        "I answer questions about this platform and the market, using your actual paper account data. Try:\n\n"
+        "I answer questions about this platform and the market, using your actual paper account data. I also walk "
+        "through anything that is not working — sign-in, verification mail, funding, an order that will not fill, "
+        "or a rejection.\n\n"
+        "Try:\n\n"
         "- *What is my balance?*\n"
         "- *Show my recent orders*\n"
         "- *How has AAPL performed over 15 years?*\n"
         "- *How do I make a profit?*\n"
-        "- *How should I size a position?*\n\n"
+        "- *How should I size a position?*\n"
+        "- *My order is not filling — what do I check?*\n\n"
         "For the curriculum, open **Learn**.",
         "help",
         ["learning.curriculum"],
