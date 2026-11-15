@@ -163,6 +163,26 @@ Do not put a balance figure on a screenshot without a visible "simulated" qualif
 | 4 | Transactional email in production | A signup that cannot verify its address cannot complete |
 | 5 | Error tracking | Without it a crash in review is invisible until they reject you |
 
+### Builds
+
+`mobile/eas.json` carries the three profiles. `eas init` writes the project id into
+`mobile/app.json`; until that is done no build can be submitted.
+
+```bash
+cd mobile
+npm ci
+eas init                                        # once, writes extra.eas.projectId
+eas build -p android --profile preview          # internal APK for a device test
+eas build -p all --profile production           # .aab for Play, .ipa for the App Store
+eas submit -p android --profile production      # upload the .aab
+```
+
+`production` increments the Android `versionCode` and the iOS build number from `app.json`,
+so a re-submit cannot collide with the build a reviewer already tested.
+
+A submission needs a Play Console account ($25 once) and, for iOS, an Apple Developer Program
+account ($99/year). The builds themselves are free.
+
 ---
 
 ## 7. What a reviewer will actually try

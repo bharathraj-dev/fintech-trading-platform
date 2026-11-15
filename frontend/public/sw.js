@@ -11,7 +11,8 @@
 //   4. Anything else that is not ours is left alone.
 const STATIC_CACHE = "northstar-static-v1";
 const SHELL_CACHE = "northstar-shell-v1";
-const SHELL_ASSETS = ["/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png"];
+const OFFLINE_URL = "/offline";
+const SHELL_ASSETS = ["/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", OFFLINE_URL];
 const STATIC_PREFIX = "/_next/static/";
 const PASSTHROUGH_PREFIXES = ["/api/", "/graphql", "/ws"];
 
@@ -46,6 +47,14 @@ async function fromStaticCache(request) {
 	return response;
 }
 
+async function offlineResponse() {
+	const cache = await caches.open(SHELL_CACHE);
+	const url = new URL(OFFLINE_URL, self.registration.scope).href;
+	const hit = await cache.match(url);
+	if (hit) return hit;
+	return Response.error();
+}
+
 async function networkThenCache(request) {
 	const cache = await caches.open(SHELL_CACHE);
 	try {
@@ -55,7 +64,10 @@ async function networkThenCache(request) {
 	} catch {
 		const hit = await cache.match(request);
 		if (hit) return hit;
-		throw new Error("offline");
+		// No cached copy of this page. The offline page is the last resort, so a navigation
+		// that fails on a cold cache still explains itself instead of showing the browser's
+		// error page.
+		return offlineResponse();
 	}
 }
 

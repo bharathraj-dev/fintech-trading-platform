@@ -198,6 +198,7 @@ What the service worker does, deliberately narrowly:
 |---|---|
 | `/_next/static/*` (hashed build assets) | Cache-first — immutable by content hash |
 | Navigation (HTML) | Network-first, cache as offline fallback |
+| Navigation with no cached copy | Serves `/offline`, which says the data is unreachable |
 | `/api/*`, `/graphql`, `/ws` | **Never cached** — a cached balance or order book is worse than an error, because it looks live |
 | Cross-origin | Ignored |
 
@@ -246,14 +247,25 @@ A build without `EXPO_PUBLIC_API_URL` still runs: the sign-in screen exposes the
 and says so, because a phone pointed at an invented host fails in a way that looks like a bug
 in the app.
 
-Store builds, in cost order:
+Store builds come from `mobile/eas.json`, which has one profile per purpose. Run `eas init`
+once against your Expo account; it writes the project id into `app.json` and nothing else.
 
-| Route | Command | Cost |
-|---|---|---|
-| Android APK for direct install | `npx expo run:android` (needs Android SDK) or EAS build | $0 |
-| Android Play upload (`.aab`) | `eas build -p android --profile production` | $0 build, $25 once for Play |
-| iOS build | `eas build -p ios --profile production` | $0 build, $99/yr for the certificate |
-| In-app updates | `eas update` | $0 on the free tier |
+| Profile | Command | Produces | Cost |
+|---|---|---|---|
+| `development` | `eas build -p all --profile development` | iOS Simulator `.app`, Android APK with the dev client | $0 |
+| `preview` | `eas build -p android --profile preview` | Internal-distribution APK | $0 |
+| `production` | `eas build -p all --profile production` | Android `.aab` for Play, iOS `.ipa` for the App Store | $0 build, store fees below |
+
+Two things are not in the free tier and cannot be worked around: a **Play Console** account is
+$25 once, and an **Apple Developer Program** account is $99/year. Everything up to the upload
+— the build, the signing, the store assets — is free.
+
+`ios.simulator: true` on the development profile is the only way to run this app on an iPhone
+without an Apple account, which is why it is there rather than a device build.
+
+Over-the-air updates are deliberately not configured. `runtimeVersion` is set from
+`appVersion` so an update can never be delivered to a binary that cannot run it, but shipping
+`expo-updates` is a native change and wants a real device test first.
 
 Before any submission, work through [`docs/store-release.md`](store-release.md): it is the
 checklist of what both stores reject apps for, and the framing that keeps a simulator out of
@@ -266,8 +278,9 @@ the financial-services review path.
 Move off the free tier when any of these is true, and not before:
 
 - A host reclaim or a 02:00 outage is unacceptable → managed Postgres + a second host.
-- You need "restore to 03:41:12 yesterday" → PITR.
-- You need to know a release broke something before a user tells you → log aggregation and a
-  crash reporter.
+- You need "restore to 03:41:12 yesterday" → it is available now, via WAL archiving in
+  `docker-compose.hardening.yml` (see `docs/hardening.md`).
+- You need to know a release broke something before a user tells you → log aggregation is in
+  `docker-compose.hardening.yml`; add a crash reporter next.
 - You are submitting to the App Store → the $99 is unavoidable and buys the only real
   distribution channel a phone app has.
