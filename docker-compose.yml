@@ -660,6 +660,9 @@ services:
       # Server-side reports read this at runtime, not at build time, so a deployment can
       # point them at a collector without rebuilding the image.
       ERROR_REPORT_URL: ${ERROR_REPORT_URL:-}
+      # /support is rendered per request, so the published contact address can change
+      # without rebuilding the image. Empty means the page says none is published.
+      SUPPORT_EMAIL: ${SUPPORT_EMAIL:-}
     expose:
       - "3000"
     healthcheck:

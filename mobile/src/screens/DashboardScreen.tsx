@@ -10,10 +10,14 @@ import { Badge, Banner, Button, Card, Empty, Loading, Row, Screen, SectionTitle,
 export function DashboardScreen({
   onGoToMarkets,
   onOpenPortfolio,
+  onOpenFunding,
+  onOpenNotifications,
   onSignOut,
 }: {
   onGoToMarkets: () => void;
   onOpenPortfolio: () => void;
+  onOpenFunding: () => void;
+  onOpenNotifications: () => void;
   onSignOut: () => void;
 }) {
   const [data, setData] = useState<Dashboard | null>(null);
@@ -115,6 +119,15 @@ export function DashboardScreen({
               <Row label="Open positions" value={String(summary?.positionsCount ?? positions.length)} />
             </Card>
 
+            <View style={styles.quickLinks}>
+              <Text onPress={onOpenFunding} style={styles.link}>
+                Funding
+              </Text>
+              <Text onPress={onOpenNotifications} style={styles.link}>
+                Notifications
+              </Text>
+            </View>
+
             <SectionTitle
               right={
                 <View style={styles.links}>
@@ -152,7 +165,15 @@ export function DashboardScreen({
               ))
             )}
 
-            <SectionTitle>Recent activity</SectionTitle>
+            <SectionTitle
+              right={
+                <Text onPress={onOpenNotifications} style={styles.link}>
+                  See all
+                </Text>
+              }
+            >
+              Recent activity
+            </SectionTitle>
             {notifications.length === 0 ? (
               <Empty title="Nothing yet" detail="Order, funding and account events appear here." />
             ) : (
@@ -200,5 +221,6 @@ const styles = StyleSheet.create({
   notificationTitle: { ...type.body, fontWeight: "600", color: colors.text, flex: 1, paddingRight: spacing.sm },
   notificationBody: { fontSize: 12, color: colors.muted, lineHeight: 17 },
   links: { flexDirection: "row", gap: spacing.lg },
+  quickLinks: { flexDirection: "row", gap: spacing.lg, marginTop: -spacing.xs },
   link: { color: colors.accent, fontWeight: "600" },
 });

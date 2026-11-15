@@ -99,7 +99,8 @@ export default function PrivacyPolicyPage() {
         </li>
       </ul>
       <p>
-        For any other request about your data, contact <a href="mailto:privacy@northstar.example">privacy@northstar.example</a>.
+        For any other request about your data, use the contact details on the{" "}
+        <Link href="/support">support page</Link>. The address there is the one the operator monitors.
       </p>
 
       <h2>Children</h2>

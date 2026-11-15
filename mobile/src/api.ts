@@ -294,6 +294,17 @@ export const api = {
     return data.transactions || [];
   },
 
+  /// The wallet schema requires `idempotency_key` in the body, and the edge also accepts
+  /// it as a header. Both are sent: a retry after a timeout must not credit twice.
+  deposit: async (asset: string, amount: string): Promise<FundingTransaction> => {
+    const idempotencyKey = uuid();
+    return postJson<FundingTransaction>(
+      "/api/wallet/deposits",
+      { asset, amount, idempotency_key: idempotencyKey },
+      { idempotencyKey },
+    );
+  },
+
   profile: async (): Promise<UserProfile | null> => {
     const response = await request("/api/users/me", { method: "GET" });
     if (!response.ok) return null;

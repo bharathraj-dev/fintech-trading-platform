@@ -37,6 +37,7 @@ export const type = {
   title: { fontSize: 20, fontWeight: "700" as const },
   body: { fontSize: 15, fontWeight: "400" as const },
   label: { fontSize: 12, fontWeight: "600" as const, letterSpacing: 0.4 },
+  caption: { fontSize: 12, fontWeight: "400" as const, lineHeight: 17 },
   mono: { fontSize: 13, fontVariant: ["tabular-nums"] as ("tabular-nums")[] },
 };
 

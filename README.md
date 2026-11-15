@@ -61,6 +61,8 @@ Northstar is an institutional-grade Central Limit Order Book (CLOB) electronic t
   * **Markets Page** (`frontend/app/markets`): OHLC candlesticks at 1m, 5m, 1h, and 1D, with a volume strip and a live tick folded into the open candle, above the Level 2 depth table.
   * **History Page** (`frontend/app/history`): Terminal-style price chart — 1D to ALL look-back filters over a price line and volume histogram, a session/valuation/52-week analytics grid, and return, CAGR, and max-drawdown metrics for the selected window.
 
+See `docs/features.md` for the full feature catalog by domain.
+
 ---
 
 ## Quickstart

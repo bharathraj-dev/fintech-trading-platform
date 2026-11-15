@@ -89,6 +89,8 @@ services:
       # Read at runtime by instrumentation.ts, so the collector can change without a
       # rebuild.
       ERROR_REPORT_URL: ${ERROR_REPORT_URL:-}
+      # Required by both app stores: a monitored address on the public /support page.
+      SUPPORT_EMAIL: ${SUPPORT_EMAIL:?set SUPPORT_EMAIL to a monitored mailbox}
 
   # The public front door. nginx publishes only on 127.0.0.1 and presents a certificate
   # from the development CA, which no browser trusts and nothing off-host can reach. This

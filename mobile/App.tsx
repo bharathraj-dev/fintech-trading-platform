@@ -9,9 +9,13 @@ import { AccountScreen } from "./src/screens/AccountScreen";
 import { AssistantScreen } from "./src/screens/AssistantScreen";
 import { AuthScreen } from "./src/screens/AuthScreen";
 import { DashboardScreen } from "./src/screens/DashboardScreen";
+import { FundingScreen } from "./src/screens/FundingScreen";
+import { HistoryScreen } from "./src/screens/HistoryScreen";
 import { InstrumentScreen } from "./src/screens/InstrumentScreen";
+import { LearnScreen } from "./src/screens/LearnScreen";
 import { LegalScreen } from "./src/screens/LegalScreen";
 import { MarketsScreen } from "./src/screens/MarketsScreen";
+import { NotificationsScreen } from "./src/screens/NotificationsScreen";
 import { OrdersScreen } from "./src/screens/OrdersScreen";
 import { PortfolioScreen } from "./src/screens/PortfolioScreen";
 import { hydrate, onSessionExpired, type Session } from "./src/session";
@@ -32,13 +36,23 @@ const TABS: { key: TabKey; label: string; glyph: string }[] = [
   { key: "account", label: "Account", glyph: "○" },
 ];
 
+/// One pushed route instead of a flag per screen. Adding a screen used to mean adding
+/// a boolean, a BackHandler branch and a reset in three places; this keeps the stack
+/// honest about what "back" means.
+type Pushed =
+  | { kind: "instrument"; instrument: Instrument }
+  | { kind: "legal"; path: LegalPath }
+  | { kind: "portfolio" }
+  | { kind: "history" }
+  | { kind: "funding" }
+  | { kind: "notifications" }
+  | { kind: "learn" };
+
 export default function App() {
   const [booting, setBooting] = useState(true);
   const [session, setSession] = useState<Session | null>(null);
   const [tab, setTab] = useState<TabKey>("home");
-  const [instrument, setInstrument] = useState<Instrument | null>(null);
-  const [legal, setLegal] = useState<LegalPath | null>(null);
-  const [portfolioOpen, setPortfolioOpen] = useState(false);
+  const [pushed, setPushed] = useState<Pushed | null>(null);
   const [ordersRefresh, setOrdersRefresh] = useState(0);
 
   useEffect(() => {
@@ -64,9 +78,7 @@ export default function App() {
 
     onSessionExpired(() => {
       setSession(null);
-      setInstrument(null);
-      setLegal(null);
-      setPortfolioOpen(false);
+      setPushed(null);
       setTab("home");
     });
     return () => {
@@ -77,16 +89,8 @@ export default function App() {
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (instrument) {
-        setInstrument(null);
-        return true;
-      }
-      if (legal) {
-        setLegal(null);
-        return true;
-      }
-      if (portfolioOpen) {
-        setPortfolioOpen(false);
+      if (pushed) {
+        setPushed(null);
         return true;
       }
       if (tab !== "home") {
@@ -96,14 +100,12 @@ export default function App() {
       return false;
     });
     return () => subscription.remove();
-  }, [instrument, legal, portfolioOpen, tab]);
+  }, [pushed, tab]);
 
   async function signOut() {
     await api.logout();
     setSession(null);
-    setInstrument(null);
-    setLegal(null);
-    setPortfolioOpen(false);
+    setPushed(null);
     setTab("home");
   }
 
@@ -117,18 +119,36 @@ export default function App() {
         }}
       />
     );
-  } else if (instrument) {
-    content = (
-      <InstrumentScreen
-        instrument={instrument}
-        onBack={() => setInstrument(null)}
-        onOrderPlaced={() => setOrdersRefresh((value) => value + 1)}
-      />
-    );
-  } else if (legal) {
-    content = <LegalScreen path={legal} onBack={() => setLegal(null)} />;
-  } else if (portfolioOpen) {
-    content = <PortfolioScreen />;
+  } else if (pushed) {
+    const back = () => setPushed(null);
+    switch (pushed.kind) {
+      case "instrument":
+        content = (
+          <InstrumentScreen
+            instrument={pushed.instrument}
+            onBack={back}
+            onOrderPlaced={() => setOrdersRefresh((value) => value + 1)}
+          />
+        );
+        break;
+      case "legal":
+        content = <LegalScreen path={pushed.path} onBack={back} />;
+        break;
+      case "portfolio":
+        content = <PortfolioScreen />;
+        break;
+      case "history":
+        content = <HistoryScreen onBack={back} />;
+        break;
+      case "funding":
+        content = <FundingScreen onBack={back} />;
+        break;
+      case "notifications":
+        content = <NotificationsScreen onBack={back} />;
+        break;
+      default:
+        content = <LearnScreen onBack={back} />;
+    }
   } else {
     content = (
       <View style={styles.shell}>
@@ -136,11 +156,13 @@ export default function App() {
           {tab === "home" ? (
             <DashboardScreen
               onGoToMarkets={() => setTab("markets")}
-              onOpenPortfolio={() => setPortfolioOpen(true)}
+              onOpenPortfolio={() => setPushed({ kind: "portfolio" })}
+              onOpenFunding={() => setPushed({ kind: "funding" })}
+              onOpenNotifications={() => setPushed({ kind: "notifications" })}
               onSignOut={signOut}
             />
           ) : tab === "markets" ? (
-            <MarketsScreen onOpenInstrument={setInstrument} />
+            <MarketsScreen onOpenInstrument={(instrument) => setPushed({ kind: "instrument", instrument })} />
           ) : tab === "orders" ? (
             <OrdersScreen refreshKey={ordersRefresh} />
           ) : tab === "assistant" ? (
@@ -148,8 +170,12 @@ export default function App() {
           ) : (
             <AccountScreen
               onSignOut={signOut}
-              onOpenLegal={setLegal}
+              onOpenLegal={(path) => setPushed({ kind: "legal", path })}
               onOpenAssistant={() => setTab("assistant")}
+              onOpenLearn={() => setPushed({ kind: "learn" })}
+              onOpenHistory={() => setPushed({ kind: "history" })}
+              onOpenFunding={() => setPushed({ kind: "funding" })}
+              onOpenNotifications={() => setPushed({ kind: "notifications" })}
             />
           )}
         </View>

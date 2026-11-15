@@ -52,7 +52,7 @@ profit. They are the fastest route to a rejection under accurate-metadata rules.
 |---|---|---|
 | Privacy policy | `/privacy` | Built — review the content against your deployment |
 | Terms of use | `/terms` | Built |
-| Support / contact | — | **Missing.** Needs a monitored address and a support URL |
+| Support / contact | `/support` | Built — configure monitored `SUPPORT_EMAIL` on host |
 | Marketing URL | — | Optional |
 
 Both document pages are served outside the signed-in shell on purpose: a reviewer must be able to
@@ -159,7 +159,7 @@ Do not put a balance figure on a screenshot without a visible "simulated" qualif
 |---|---|---|
 | 1 | **A build pointed at a real deployment** | `EXPO_PUBLIC_API_URL` is inlined at build time. A build made without it signs in against a placeholder host, so every reviewer action fails. Build with `EXPO_PUBLIC_API_URL=https://<your-host>` |
 | 2 | Phone and tablet screenshots | Both stores reject on missing assets; icon, store icon and feature graphic are generated and committed |
-| 3 | Support URL and monitored contact | Required field on both stores; the policy currently names `privacy@northstar.example`, a placeholder |
+| 3 | Support URL and monitored contact | `/support` is built; set `SUPPORT_EMAIL` on the deployment host |
 | 4 | Transactional email in production | A signup that cannot verify its address cannot complete |
 | 5 | Error tracking | Without it a crash in review is invisible until they reject you |
 

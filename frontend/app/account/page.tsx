@@ -628,6 +628,12 @@ export default function AccountPage() {
             {deletionError && <p className="error">{deletionError}</p>}
           </Card>
 
+          <p className="muted">
+            Questions about your data, a deletion you already made, or a simulated fill? Read the{" "}
+            <Link href="/privacy">privacy policy</Link> or{" "}
+            <Link href="/support">contact support</Link>.
+          </p>
+
           {notice && <p className="muted">{notice}</p>}
           {error && <p className="error">{error}</p>}
         </div>

@@ -11,10 +11,18 @@ export function AccountScreen({
   onSignOut,
   onOpenLegal,
   onOpenAssistant,
+  onOpenLearn,
+  onOpenHistory,
+  onOpenFunding,
+  onOpenNotifications,
 }: {
   onSignOut: () => void;
   onOpenLegal: (path: "/privacy" | "/terms" | "/support") => void;
   onOpenAssistant: () => void;
+  onOpenLearn: () => void;
+  onOpenHistory: () => void;
+  onOpenFunding: () => void;
+  onOpenNotifications: () => void;
 }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [kyc, setKyc] = useState<KycStatus | null>(null);
@@ -113,11 +121,19 @@ export function AccountScreen({
         <Button label="Open assistant" variant="secondary" compact onPress={onOpenAssistant} />
       </Card>
 
+      <SectionTitle>Learning & records</SectionTitle>
+      <Card>
+        <NavRow label="Learn" onPress={onOpenLearn} />
+        <NavRow label="Price history" onPress={onOpenHistory} />
+        <NavRow label="Funding" onPress={onOpenFunding} />
+        <NavRow label="Notifications" onPress={onOpenNotifications} />
+      </Card>
+
       <SectionTitle>Legal & support</SectionTitle>
       <Card>
-        <LegalRow label="Privacy policy" onPress={() => onOpenLegal("/privacy")} />
-        <LegalRow label="Terms of use" onPress={() => onOpenLegal("/terms")} />
-        <LegalRow label="Support" onPress={() => onOpenLegal("/support")} />
+        <NavRow label="Privacy policy" onPress={() => onOpenLegal("/privacy")} />
+        <NavRow label="Terms of use" onPress={() => onOpenLegal("/terms")} />
+        <NavRow label="Support" onPress={() => onOpenLegal("/support")} />
       </Card>
 
       <SectionTitle>Session</SectionTitle>
@@ -172,11 +188,11 @@ export function AccountScreen({
   );
 }
 
-function LegalRow({ label, onPress }: { label: string; onPress: () => void }) {
+function NavRow({ label, onPress }: { label: string; onPress: () => void }) {
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [styles.legalRow, pressed && { opacity: 0.6 }]}>
-      <Text style={styles.legalLabel}>{label}</Text>
-      <Text style={styles.legalChevron}>›</Text>
+    <Pressable onPress={onPress} style={({ pressed }) => [styles.navRow, pressed && { opacity: 0.6 }]}>
+      <Text style={styles.navLabel}>{label}</Text>
+      <Text style={styles.navChevron}>›</Text>
     </Pressable>
   );
 }
@@ -185,7 +201,7 @@ const styles = StyleSheet.create({
   rowInline: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingVertical: 6 },
   rowLabel: { ...type.body, color: colors.muted },
   note: { fontSize: 12, lineHeight: 18, color: colors.faint },
-  legalRow: {
+  navRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
@@ -193,8 +209,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
   },
-  legalLabel: { ...type.body, color: colors.text },
-  legalChevron: { color: colors.faint, fontSize: 20 },
+  navLabel: { ...type.body, color: colors.text },
+  navChevron: { color: colors.faint, fontSize: 20 },
   version: { textAlign: "center", color: colors.faint, fontSize: 11, marginTop: spacing.sm },
   modalBackdrop: {
     flex: 1,
