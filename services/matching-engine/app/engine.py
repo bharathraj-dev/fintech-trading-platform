@@ -666,6 +666,58 @@ class MatchingEngine:
         ParseDict(payload, status)
         return status
 
+    def get_order_book(self, instrument_id: UUID, depth: int) -> tuple[list[tuple[Decimal, Decimal, int]], list[tuple[Decimal, Decimal, int]]]:
+        """Return real order book levels aggregated by price.
+        
+        Returns (bids, asks) where each is a list of (price, total_quantity, order_count)
+        sorted by price priority (best first).
+        """
+        from sqlalchemy import func
+        from database.models import MatchingOrder
+        
+        depth = max(1, min(depth, 20))
+        
+        with self.session_factory() as session:
+            # Bids: buy side, highest price first
+            bid_rows = session.execute(
+                select(
+                    MatchingOrder.limit_price,
+                    func.sum(MatchingOrder.remaining_quantity),
+                    func.count(MatchingOrder.order_id)
+                ).where(
+                    MatchingOrder.instrument_id == instrument_id,
+                    MatchingOrder.side == "buy",
+                    MatchingOrder.order_type.in_(("limit", "stop_limit")),
+                    MatchingOrder.state.in_(ACTIVE_STATES),
+                    MatchingOrder.remaining_quantity > ZERO,
+                    MatchingOrder.limit_price.isnot(None)
+                ).group_by(MatchingOrder.limit_price)
+                .order_by(MatchingOrder.limit_price.desc())
+                .limit(depth)
+            ).all()
+            
+            # Asks: sell side, lowest price first
+            ask_rows = session.execute(
+                select(
+                    MatchingOrder.limit_price,
+                    func.sum(MatchingOrder.remaining_quantity),
+                    func.count(MatchingOrder.order_id)
+                ).where(
+                    MatchingOrder.instrument_id == instrument_id,
+                    MatchingOrder.side == "sell",
+                    MatchingOrder.order_type.in_(("limit", "stop_limit")),
+                    MatchingOrder.state.in_(ACTIVE_STATES),
+                    MatchingOrder.remaining_quantity > ZERO,
+                    MatchingOrder.limit_price.isnot(None)
+                ).group_by(MatchingOrder.limit_price)
+                .order_by(MatchingOrder.limit_price.asc())
+                .limit(depth)
+            ).all()
+        
+        bids = [(Decimal(row[0]), Decimal(row[1]), int(row[2])) for row in bid_rows]
+        asks = [(Decimal(row[0]), Decimal(row[1]), int(row[2])) for row in ask_rows]
+        return bids, asks
+
 
 def threading_event_wait(context, seconds: float) -> None:
     import time

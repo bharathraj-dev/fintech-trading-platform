@@ -8,14 +8,15 @@ alongside the language model rather than as a degraded fallback string.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 
 from .faq import FAQ_ENTRIES, match_faq, render_faq
-from .tools import AccountSnapshot, InstrumentStats
+from .tools import AccountSnapshot, InstrumentStats, mark_to_market
 
 FAQ_KEYWORDS: tuple[str, ...] = tuple(keyword for entry in FAQ_ENTRIES for keyword in entry.keywords)
 
 INTENTS: dict[str, tuple[str, ...]] = {
-    "portfolio": ("balance", "cash", "money", "portfolio", "account", "how much", "equity", "buying power", "holding", "positions"),
+    "portfolio": ("balance", "cash", "money", "portfolio", "account", "how much", "equity", "buying power", "holding", "positions", "pnl", "unrealized", "my profit", "my loss", "how am i doing", "performance"),
     "orders": ("order", "trade", "fill", "execution", "open order", "cancel"),
     # "position" deliberately appears here only inside longer phrases. Bare "position"
     # belongs to portfolio (holdings), and listing it here made "how should I size a
@@ -35,6 +36,8 @@ INTENTS: dict[str, tuple[str, ...]] = {
     "learn": ("learn", "beginner", "start", "tutorial", "what is a stock", "market work", "explain", "teach"),
     "instrument": ("price", "history", "chart", "candle", "volatility", "how has", "performance"),
     "help": ("help", "can you", "what do you do", "who are you", "commands"),
+    # Mark-to-market PnL — specific enough to beat portfolio for "mark to market" queries.
+    "mark_to_market": ("mark to market", "mtm", "unrealized pnl", "total pnl", "total profit", "total loss", "mark-to-market"),
     # Last on purpose: ties in the longest-match loop keep the earlier intent, so a
     # troubleshooting phrase only wins when it is genuinely more specific than the
     # account or market keyword it competes with.
@@ -91,6 +94,8 @@ def build_answer(
     snapshot: AccountSnapshot,
     stats: InstrumentStats | None,
     symbol: str | None,
+    session=None,
+    user_id=None,
 ) -> Answer:
     if intent == "faq":
         entry = match_faq(message)
@@ -98,7 +103,7 @@ def build_answer(
             return Answer(render_faq(entry), intent, [f"learning.faq.{entry.id}"])
 
     if intent == "portfolio":
-        if not snapshot.balances:
+        if not snapshot.balances and not snapshot.positions:
             return Answer(
                 "No wallet is funded yet. Open **Funding** and make a deposit to start paper trading — "
                 "nothing here touches real money.",
@@ -112,7 +117,65 @@ def build_answer(
             if locked
             else "Nothing is locked, so you have no resting orders holding collateral."
         )
-        return Answer("Your balances:\n\n" + "\n".join(lines) + f"\n\n{closing}", intent, ["wallet.balances"])
+
+        parts = ["Your balances:\n\n" + "\n".join(lines)]
+
+        if snapshot.positions:
+            pos_lines = []
+            total_unrealized = 0.0
+            has_pnl = False
+            for pos in snapshot.positions:
+                if pos.unrealized_pnl is not None:
+                    pnl_val = float(pos.unrealized_pnl)
+                    pct_val = float(pos.pnl_percent or 0)
+                    total_unrealized += pnl_val
+                    has_pnl = True
+                    price_str = f" @ {_price(pos.current_price)}" if pos.current_price else ""
+                    pos_lines.append(
+                        f"- **{pos.symbol}**: {_money(pos.quantity)} units{price_str} (PnL: {pnl_val:+,.2f} USD / {pct_val:+,.1f}%)"
+                    )
+                else:
+                    pos_lines.append(
+                        f"- **{pos.symbol}**: {_money(pos.quantity)} @ {_price(pos.average_entry_price)}"
+                    )
+            pnl_tail = f"\n\n**Total Unrealized PnL**: {total_unrealized:+,.2f} USD" if has_pnl else ""
+            parts.append("Active positions (live mark-to-market):\n\n" + "\n".join(pos_lines) + pnl_tail)
+
+        parts.append(closing)
+        return Answer("\n\n".join(parts), intent, ["wallet.balances"])
+
+    if intent == "mark_to_market":
+        if session is not None and user_id is not None:
+            mtm_data = mark_to_market(session, user_id)
+            pos_lines = []
+            if mtm_data.positions:
+                for pos in mtm_data.positions:
+                    line = f"- **{pos.symbol}**: {_money(pos.quantity)} @ {_price(pos.average_entry_price)}"
+                    if pos.current_price is not None:
+                        unr = pos.unrealized_pnl
+                        if unr is None:
+                            unr = Decimal("0")
+                        unrealized_val = _money(unr)
+                        pct_val = float(pos.pnl_percent or 0)
+                        price_str = _price(pos.current_price)
+                        line += f" → {price_str} (Unrealized: {unrealized_val} USD / {pct_val:+,.1f}%)"
+                    pos_lines.append(line)
+                pos_block = "Active positions:\n\n" + "\n".join(pos_lines)
+            else:
+                pos_block = "No open positions."
+            return Answer(
+                f"**Mark-to-Market PnL** (as of {mtm_data.timestamp.strftime('%Y-%m-%d %H:%M:%S')}):\n\n"
+                f"- Total Realized PnL: {_money(mtm_data.total_realized_pnl)} USD\n"
+                f"- Total Unrealized PnL: {_money(mtm_data.total_unrealized_pnl)} USD\n"
+                f"- **Total PnL: {_money(mtm_data.total_pnl)} USD**\n"
+                f"- Total Market Value: {_money(mtm_data.total_market_value)} USD\n\n"
+                + pos_block,
+                intent,
+                ["tools.mark_to_market"],
+            )
+        else:
+            # Fallback to portfolio answer
+            return build_answer("portfolio", message, snapshot, stats, symbol, session, user_id)
 
     if intent == "orders":
         if not snapshot.recent_fills:

@@ -28,13 +28,22 @@ def test_subscription_keeps_an_explicit_sequence():
         {"instrument_ids": []},
         {"instrument_ids": ["not-a-uuid"]},
         {"instrument_ids": [str(uuid4())] * 2},
-        {"instrument_ids": [str(uuid4())], "depth": 2},
+        {"instrument_ids": [str(uuid4())], "depth": 25},
+        {"instrument_ids": [str(uuid4())], "depth": -1},
         {"instrument_ids": [str(uuid4())], "from_sequence": True},
     ],
 )
 def test_subscription_rejects_invalid_or_unsupported_values(payload):
     with pytest.raises(ValueError):
         parse_subscription(payload, 20)
+
+
+def test_subscription_accepts_valid_depth():
+    instrument_id = str(uuid4())
+    ids, depth, seq = parse_subscription({"instrument_ids": [instrument_id], "depth": 10}, 20)
+    assert ids == [instrument_id]
+    assert depth == 10
+    assert seq is None
 
 
 def test_subscription_enforces_configured_instrument_limit():

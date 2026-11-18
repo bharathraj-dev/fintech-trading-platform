@@ -4,9 +4,10 @@ import logging
 import re
 from datetime import datetime, timezone
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from redis import Redis, RedisError
 from sqlalchemy.orm import sessionmaker
 
 from common.auth import get_authenticated_user
@@ -29,9 +30,17 @@ logger = logging.getLogger(__name__)
 engine = create_database_engine(settings)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
+try:
+    redis_client: Redis | None = Redis.from_url(
+        settings.redis_url, decode_responses=True, socket_connect_timeout=1, socket_timeout=1
+    )
+except Exception:
+    redis_client = None
+
 app = FastAPI(title="Northstar Trading Platform - Assistant")
 app.state.session_factory = SessionLocal
 app.state.token_manager = TokenManager(settings)
+app.state.redis = redis_client
 
 SUGGESTIONS = [
     "What is my balance?",
@@ -43,8 +52,14 @@ SUGGESTIONS = [
 ]
 
 
+class ChatMessage(BaseModel):
+    role: str = Field(pattern="^(user|assistant)$")
+    content: str = Field(min_length=1, max_length=2000)
+
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
+    history: list[ChatMessage] = Field(default_factory=list, max_length=20)
 
 
 class ChatResponse(BaseModel):
@@ -54,6 +69,30 @@ class ChatResponse(BaseModel):
     tools: list[str]
     generated_at: datetime
     suggestions: list[str]
+    remaining_queries: int | None = None
+    is_unlimited: bool = False
+    tier: str = "free"
+
+
+def _check_quota(
+    client: Redis | None, user_id: str, role: str, settings: AgentSettings
+) -> tuple[bool, int | None]:
+    limit = settings.get_daily_limit(role)
+    if limit is None:
+        return True, None  # Unlimited
+    if client is None:
+        return True, limit  # Graceful fallback if Redis unavailable
+    try:
+        today = datetime.now(timezone.utc).strftime("%Y%m%d")
+        key = f"agent:quota:{user_id}:{today}"
+        used = client.incr(key)
+        if used == 1:
+            client.expire(key, 86400)
+        if used > limit:
+            return False, 0
+        return True, max(0, limit - used)
+    except RedisError:
+        return True, limit
 
 
 def _find_symbol_hint(message: str, catalogue: list[dict[str, str]]) -> str | None:
@@ -73,9 +112,17 @@ def _find_symbol_hint(message: str, catalogue: list[dict[str, str]]) -> str | No
 
 def _context_lines(snapshot, stats) -> tuple[list[str], list[str], list[str], str | None]:
     balances = [f"{line.asset}: {line.available} available, {line.locked} locked" for line in snapshot.balances]
-    positions = [
-        f"{position.symbol}: {position.quantity} @ {position.average_entry_price}" for position in snapshot.positions
-    ]
+    positions = []
+    for pos in snapshot.positions:
+        pnl_info = ""
+        if pos.unrealized_pnl is not None:
+            pnl_info = (
+                f", current price: {float(pos.current_price):,.2f}, "
+                f"unrealized PnL: {float(pos.unrealized_pnl):+,.2f} USD ({float(pos.pnl_percent or 0):+,.1f}%)"
+            )
+        positions.append(
+            f"{pos.symbol}: {pos.quantity} @ avg entry {pos.average_entry_price}{pnl_info}"
+        )
     orders = [f"{order.side} {order.quantity} {order.symbol} ({order.state})" for order in snapshot.recent_fills]
     instrument = None
     if stats is not None:
@@ -107,6 +154,17 @@ def suggestions() -> dict[str, list[str]]:
 
 @app.post("/api/agent/chat", response_model=ChatResponse)
 def chat(payload: ChatRequest, request: Request, user: User = Depends(get_authenticated_user)) -> ChatResponse:
+    role = getattr(user, "role", "trader")
+    allowed, remaining = _check_quota(
+        request.app.state.redis, str(user.id), role, settings
+    )
+    if not allowed:
+        limit = settings.get_daily_limit(role)
+        raise HTTPException(
+            status_code=429,
+            detail=f"Daily query limit ({limit}) reached for {role} tier. Upgrade for higher limits.",
+        )
+
     with request.app.state.session_factory() as session:
         snapshot = account_snapshot(session, user.id)
         catalogue = instrument_catalogue(session)
@@ -118,17 +176,30 @@ def chat(payload: ChatRequest, request: Request, user: User = Depends(get_authen
                 stats = instrument_stats(session, instrument.id)
 
     intent = classify(payload.message, symbol_hint=symbol)
-    local = build_answer(intent, payload.message, snapshot, stats, symbol)
+    local = build_answer(intent, payload.message, snapshot, stats, symbol, session, user.id)
     balances, positions, orders, instrument_line = _context_lines(snapshot, stats)
 
     # Troubleshooting answers are authored procedures, and a model paraphrasing one is
     # how a user ends up following a step that does not exist. Serve them verbatim.
-    answer = complete(settings, build_context_block(balances, positions, orders, instrument_line), payload.message) if intent != "faq" else None
+    history_dicts = [{"role": m.role, "content": m.content} for m in payload.history]
+    answer = (
+        complete(
+            settings,
+            build_context_block(balances, positions, orders, instrument_line),
+            payload.message,
+            history=history_dicts,
+        )
+        if intent != "faq"
+        else None
+    )
     provider = settings.llm_model if answer else "local-engine"
     if answer is None:
         answer = local.text
 
-    logger.info("agent reply intent=%s provider=%s", intent, provider)
+    limit = settings.get_daily_limit(role)
+    is_unlimited = limit is None
+    tier = settings.role_tier.get(role, "free")
+    logger.info("agent reply intent=%s provider=%s tier=%s unlimited=%s", intent, provider, tier, is_unlimited)
     return ChatResponse(
         answer=answer,
         provider=provider,
@@ -136,6 +207,9 @@ def chat(payload: ChatRequest, request: Request, user: User = Depends(get_authen
         tools=local.tools,
         generated_at=datetime.now(timezone.utc),
         suggestions=SUGGESTIONS,
+        remaining_queries=remaining,
+        is_unlimited=is_unlimited,
+        tier=tier,
     )
 
 

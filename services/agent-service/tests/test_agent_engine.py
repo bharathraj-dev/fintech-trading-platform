@@ -118,3 +118,59 @@ def test_faq_headings_do_not_double_their_punctuation():
         assert ".." not in text, entry.id
         assert "?." not in text, entry.id
         assert "!" + "." not in text, entry.id
+
+
+def test_portfolio_reports_live_mark_to_market_pnl():
+    snap = AccountSnapshot(
+        balances=[BalanceLine(asset="USD", available=Decimal("10000"), locked=Decimal("0"))],
+        positions=[
+            PositionLine(
+                symbol="AAPL-USD",
+                quantity=Decimal("10"),
+                average_entry_price=Decimal("150"),
+                realized_pnl=Decimal("0"),
+                current_price=Decimal("165"),
+                unrealized_pnl=Decimal("150"),
+                market_value=Decimal("1650"),
+                pnl_percent=Decimal("10.0"),
+            )
+        ],
+    )
+    answer = build_answer("portfolio", "What is my PnL?", snap, None, None)
+    assert "Active positions (live mark-to-market)" in answer.text
+    assert "AAPL-USD" in answer.text
+    assert "+150.00 USD" in answer.text
+    assert "+10.0%" in answer.text
+    assert "Total Unrealized PnL" in answer.text
+
+
+def test_quota_check_unlimited_and_limits():
+    import os
+    os.environ.setdefault("DATABASE_URL", "postgresql+psycopg://test:test@localhost/test")
+    os.environ.setdefault("ENVIRONMENT", "development")
+    os.environ.setdefault("AUTH_ALLOW_EPHEMERAL_KEYS", "true")
+    from app.main import _check_quota
+    from app.config import AgentSettings
+
+    settings = AgentSettings()
+
+    # Unlimited role bypasses without Redis
+    allowed, rem = _check_quota(None, "user-123", "unlimited", settings)
+    assert allowed is True
+    assert rem is None
+
+    # Free user without redis gracefully gets limit
+    allowed, rem = _check_quota(None, "user-456", "trader", settings)
+    assert allowed is True
+    assert rem == settings.free_daily_query_limit
+
+    # Pro user gets pro limit
+    allowed, rem = _check_quota(None, "user-789", "pro", settings)
+    assert allowed is True
+    assert rem == settings.pro_daily_query_limit
+
+    # VIP user gets vip limit
+    allowed, rem = _check_quota(None, "user-999", "vip", settings)
+    assert allowed is True
+    assert rem == settings.vip_daily_query_limit
+

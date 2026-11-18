@@ -12,6 +12,10 @@ class TickerSettings(BaseSettings):
     # A subscribed stream may be legitimately quiet; the heartbeat proves the socket is
     # alive so a browser does not tear down a healthy connection as stale.
     heartbeat_interval_ms: int = Field(default=15000, ge=100, le=60000)
+    # Market service gRPC for real order book
+    market_grpc_url: str = Field(default="market-service:50051", min_length=1)
+    # How often to poll the market service for order book updates (ms)
+    order_book_poll_ms: int = Field(default=200, ge=50, le=2000)
 
     @field_validator("redis_url")
     @classmethod

@@ -13,6 +13,7 @@ export type MarketMessage = {
 
 type SocketOptions = {
   instrumentIds?: string[];
+  depth?: number;
   reconnectDelayMs?: number;
   maxReconnectAttempts?: number;
   maxReconnectDelayMs?: number;
@@ -83,6 +84,9 @@ export function createMarketSocket(
       action: "subscribe",
       instrument_ids: options.instrumentIds,
     };
+    if (options.depth !== undefined) {
+      payload.depth = options.depth;
+    }
     if (options.instrumentIds.length === 1) {
       const sequence = lastSequences.get(options.instrumentIds[0]);
       if (sequence !== undefined) payload.from_sequence = sequence;

@@ -44,21 +44,29 @@ def build_context_block(
     return "\n".join(lines)
 
 
-def complete(settings: AgentSettings, context_block: str, message: str) -> str | None:
+def complete(settings: AgentSettings, context_block: str, message: str, history: list[dict[str, str]] | None = None) -> str | None:
     """Return the model's reply, or None if the model is unavailable."""
     if not settings.llm_enabled:
         return None
 
     url = f"{settings.llm_base_url.rstrip('/')}/chat/completions"
+    messages: list[dict[str, str]] = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": context_block},
+    ]
+    if history:
+        for entry in history[-10:]:
+            role = entry.get("role")
+            content = entry.get("content")
+            if role in ("user", "assistant") and content:
+                messages.append({"role": role, "content": content})
+    messages.append({"role": "user", "content": message})
+
     payload = {
         "model": settings.llm_model,
         "max_tokens": settings.llm_max_output_tokens,
         "temperature": 0.3,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "system", "content": context_block},
-            {"role": "user", "content": message},
-        ],
+        "messages": messages,
     }
     try:
         response = httpx.post(

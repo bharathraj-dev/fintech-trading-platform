@@ -18,7 +18,7 @@ export type Candle = { open_time: string; open?: string | number; high?: string 
 
 // The snapshot endpoint may send a level as [price, quantity] or as an object, so both
 // shapes are accepted and normalised at the call site.
-export type RawPriceLevel = [DecimalValue, DecimalValue] | { price: DecimalValue; quantity: DecimalValue };
+export type RawPriceLevel = [DecimalValue, DecimalValue] | { price: DecimalValue; quantity: DecimalValue; order_count?: number };
 
 export type MarketSnapshot = { instrument_id?: string; sequence?: number; event_time?: string; last_price?: DecimalValue; bids?: RawPriceLevel[]; asks?: RawPriceLevel[] };
 

@@ -15,7 +15,7 @@ from common.logging import configure_logging
 from database.config import DatabaseSettings
 from database.health import check_database_health
 from database.session import create_database_engine
-from generated import market_pb2_grpc
+from generated import market_pb2_grpc, matching_pb2_grpc
 
 from .config import MarketSettings
 from .grpc_service import MarketDataServicer
@@ -78,9 +78,13 @@ def serve() -> None:
     )
     runtime.seed_catalog()
 
+    # Create matching engine stub for real order book
+    matching_channel = grpc.insecure_channel(f"matching-engine:{settings.grpc_port}")
+    matching_stub = matching_pb2_grpc.MatchingServiceStub(matching_channel)
+
     grpc_server = grpc.server(ThreadPoolExecutor(max_workers=16))
     market_pb2_grpc.add_MarketDataServiceServicer_to_server(
-        MarketDataServicer(session_factory, redis_client), grpc_server
+        MarketDataServicer(session_factory, redis_client, matching_stub), grpc_server
     )
     health_servicer = health.HealthServicer()
     health_pb2_grpc.add_HealthServicer_to_server(health_servicer, grpc_server)
@@ -93,6 +97,7 @@ def serve() -> None:
         uvicorn.run(create_app(runtime, session_factory, redis_client), host="0.0.0.0", port=8000, log_config=None)
     finally:
         grpc_server.stop(grace=5).wait()
+        matching_channel.close()
         redis_client.close()
         engine.dispose()
 

@@ -9,6 +9,7 @@ import { AccountScreen } from "./src/screens/AccountScreen";
 import { AssistantScreen } from "./src/screens/AssistantScreen";
 import { AuthScreen } from "./src/screens/AuthScreen";
 import { DashboardScreen } from "./src/screens/DashboardScreen";
+import { DepthScreen } from "./src/screens/DepthScreen";
 import { FundingScreen } from "./src/screens/FundingScreen";
 import { HistoryScreen } from "./src/screens/HistoryScreen";
 import { InstrumentScreen } from "./src/screens/InstrumentScreen";
@@ -46,7 +47,8 @@ type Pushed =
   | { kind: "history" }
   | { kind: "funding" }
   | { kind: "notifications" }
-  | { kind: "learn" };
+  | { kind: "learn" }
+  | { kind: "depth"; instrument: Instrument };
 
 export default function App() {
   const [booting, setBooting] = useState(true);
@@ -146,6 +148,9 @@ export default function App() {
       case "notifications":
         content = <NotificationsScreen onBack={back} />;
         break;
+      case "depth":
+        content = <DepthScreen instrument={pushed.instrument} onBack={back} />;
+        break;
       default:
         content = <LearnScreen onBack={back} />;
     }
@@ -162,7 +167,10 @@ export default function App() {
               onSignOut={signOut}
             />
           ) : tab === "markets" ? (
-            <MarketsScreen onOpenInstrument={(instrument) => setPushed({ kind: "instrument", instrument })} />
+            <MarketsScreen
+              onOpenInstrument={(instrument) => setPushed({ kind: "instrument", instrument })}
+              onOpenDepth={(instrument) => setPushed({ kind: "depth", instrument })}
+            />
           ) : tab === "orders" ? (
             <OrdersScreen refreshKey={ordersRefresh} />
           ) : tab === "assistant" ? (

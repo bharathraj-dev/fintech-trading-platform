@@ -1,5 +1,6 @@
 import json
-from datetime import datetime, timezone
+import logging
+from datetime import datetime
 from uuid import UUID, uuid5
 
 import grpc
@@ -7,8 +8,18 @@ from redis import Redis
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from database.models import Instrument, MarketTick
-from generated import market_pb2, market_pb2_grpc
+from database.models import Instrument
+from generated import market_pb2, market_pb2_grpc, matching_pb2
+
+logger = logging.getLogger(__name__)
+
+
+STATUS_VALUES = {
+    "active": market_pb2.INSTRUMENT_STATUS_ACTIVE,
+    "halted": market_pb2.INSTRUMENT_STATUS_HALTED,
+    "suspended": market_pb2.INSTRUMENT_STATUS_SUSPENDED,
+    "delisted": market_pb2.INSTRUMENT_STATUS_DELISTED,
+}
 
 
 STATUS_VALUES = {
@@ -71,9 +82,10 @@ def _tick_to_proto(payload: dict):
 
 
 class MarketDataServicer(market_pb2_grpc.MarketDataServiceServicer):
-    def __init__(self, session_factory: sessionmaker, redis_client: Redis) -> None:
+    def __init__(self, session_factory: sessionmaker, redis_client: Redis, matching_stub=None) -> None:
         self.session_factory = session_factory
         self.redis = redis_client
+        self.matching_stub = matching_stub
 
     def ListInstruments(self, request, context):
         if request.status not in (
@@ -133,10 +145,11 @@ class MarketDataServicer(market_pb2_grpc.MarketDataServiceServicer):
             context.abort(grpc.StatusCode.UNAVAILABLE, "Market stream is temporarily unavailable")
 
     def GetOrderBook(self, request, context: grpc.ServicerContext):
+        """Return real order book from the matching engine."""
         if len(request.instrument_ids) != 1:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Exactly one instrument_id is required")
-        if request.depth > 1:
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "The deterministic simulator provides top-of-book depth only")
+        if request.depth > 20:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Maximum depth is 20")
         try:
             instrument_id = UUID(request.instrument_ids[0])
         except ValueError:
@@ -145,27 +158,30 @@ class MarketDataServicer(market_pb2_grpc.MarketDataServiceServicer):
 
         with self.session_factory() as session:
             instrument = session.get(Instrument, instrument_id)
-            tick = session.scalar(
-                select(MarketTick)
-                .where(MarketTick.instrument_id == instrument_id)
-                .order_by(MarketTick.sequence.desc())
-                .limit(1)
-            )
         if instrument is None or instrument.status != "active":
             context.abort(grpc.StatusCode.NOT_FOUND, "Active instrument not found")
-        if tick is None:
-            context.abort(grpc.StatusCode.UNAVAILABLE, "Market data is not available yet")
 
-        snapshot = market_pb2.OrderBookSnapshot(
-            snapshot_id=str(uuid5(instrument_id, f"book:{tick.sequence}")),
-            instrument_id=str(instrument_id),
-            sequence=tick.sequence,
+        # Delegate to matching engine for real order book
+        if self.matching_stub is None:
+            context.abort(grpc.StatusCode.UNAVAILABLE, "Matching engine is not configured")
+            return market_pb2.OrderBookSnapshot()
+
+        depth = max(1, min(request.depth or 1, 20))
+        matching_request = matching_pb2.SubscribeMarketRequest(
+            instrument_ids=[str(instrument_id)],
+            depth=depth,
+            correlation_id=f"book-{uuid5(instrument_id, 'get-order-book')}"
         )
-        snapshot.event_time.FromDatetime(tick.event_time.astimezone(timezone.utc))
-        bid = snapshot.bids.add(side=market_pb2.PRICE_SIDE_BID, order_count=1)
-        ask = snapshot.asks.add(side=market_pb2.PRICE_SIDE_ASK, order_count=1)
-        _set_decimal(bid.price, tick.bid_price)
-        _set_decimal(bid.quantity, tick.bid_quantity)
-        _set_decimal(ask.price, tick.ask_price)
-        _set_decimal(ask.quantity, tick.ask_quantity)
-        return snapshot
+        try:
+            book = self.matching_stub.GetOrderBook(matching_request, timeout=2)
+        except grpc.RpcError as error:
+            if error.code() == grpc.StatusCode.UNAVAILABLE:
+                context.abort(grpc.StatusCode.UNAVAILABLE, "Matching engine is unavailable")
+            elif error.code() == grpc.StatusCode.PERMISSION_DENIED:
+                context.abort(grpc.StatusCode.UNAVAILABLE, "Matching engine authentication failed")
+            else:
+                logger.exception("Matching engine order book error")
+                context.abort(grpc.StatusCode.INTERNAL, "Order book query failed")
+            return market_pb2.OrderBookSnapshot()
+
+        return book

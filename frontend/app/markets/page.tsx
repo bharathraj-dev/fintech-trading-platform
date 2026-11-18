@@ -84,8 +84,8 @@ export default function MarketsPage() {
   const [candleInterval, setCandleInterval] = useState<IntervalId>("5m");
   const [candles, setCandles] = useState<Candle[]>([]);
   const [candlesReady, setCandlesReady] = useState(false);
-  const [bids, setBids] = useState<{ price: string; quantity: string }[]>([]);
-  const [asks, setAsks] = useState<{ price: string; quantity: string }[]>([]);
+  const [bids, setBids] = useState<{ price: string; quantity: string; order_count?: number }[]>([]);
+  const [asks, setAsks] = useState<{ price: string; quantity: string; order_count?: number }[]>([]);
   const [socketState, setSocketState] = useState<SocketState>("connecting");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -154,10 +154,14 @@ export default function MarketsPage() {
     api.getMarketSnapshot(selectedInstrument.instrument_id).then((snap) => {
       if (snap) {
         if (snap.bids) {
-          setBids(snap.bids.map((b) => Array.isArray(b) ? { price: String(b[0]), quantity: String(b[1]) } : { price: String(b.price), quantity: String(b.quantity) }));
+          setBids(snap.bids.map((b): { price: string; quantity: string; order_count?: number } => Array.isArray(b)
+            ? { price: String(b[0]), quantity: String(b[1]) }
+            : { price: String(b.price), quantity: String(b.quantity), order_count: b.order_count }));
         }
         if (snap.asks) {
-          setAsks(snap.asks.map((a) => Array.isArray(a) ? { price: String(a[0]), quantity: String(a[1]) } : { price: String(a.price), quantity: String(a.quantity) }));
+          setAsks(snap.asks.map((a): { price: string; quantity: string; order_count?: number } => Array.isArray(a)
+            ? { price: String(a[0]), quantity: String(a[1]) }
+            : { price: String(a.price), quantity: String(a.quantity), order_count: a.order_count }));
         }
       }
     }).catch(() => null);
@@ -173,15 +177,19 @@ export default function MarketsPage() {
             setCandles((prev) => foldTick(prev, price, size, eventTime, step, limit));
           }
           if (msg.bids && Array.isArray(msg.bids)) {
-            setBids(msg.bids.map((b) => Array.isArray(b) ? { price: String(b[0]), quantity: String(b[1]) } : { price: String(b.price), quantity: String(b.quantity) }));
+            setBids(msg.bids.map((b): { price: string; quantity: string; order_count?: number } => Array.isArray(b)
+              ? { price: String(b[0]), quantity: String(b[1]) }
+              : { price: String(b.price), quantity: String(b.quantity), order_count: b.order_count }));
           }
           if (msg.asks && Array.isArray(msg.asks)) {
-            setAsks(msg.asks.map((a) => Array.isArray(a) ? { price: String(a[0]), quantity: String(a[1]) } : { price: String(a.price), quantity: String(a.quantity) }));
+            setAsks(msg.asks.map((a): { price: string; quantity: string; order_count?: number } => Array.isArray(a)
+              ? { price: String(a[0]), quantity: String(a[1]) }
+              : { price: String(a.price), quantity: String(a.quantity), order_count: a.order_count }));
           }
         }
       },
       (state) => setSocketState(state),
-      { instrumentIds: [selectedInstrument.instrument_id] }
+      { instrumentIds: [selectedInstrument.instrument_id], depth: 10 }
     );
 
     return cleanup;

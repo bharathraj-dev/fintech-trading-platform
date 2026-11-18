@@ -18,6 +18,8 @@ import type {
   Instrument,
   KycStatus,
   LegalPath,
+  MarketMessage,
+  MarketSnapshot,
   NotificationFeed,
   Order,
   SessionTokens,
@@ -379,6 +381,47 @@ export const api = {
     if (!response.ok) throw new Error(`Could not load ${path} (${response.status})`);
     const html = await response.text();
     return htmlToText(html);
+  },
+
+  /// Market data — the websocket is created lazily when the first subscription happens.
+  /// Callers must invoke the returned cleanup function when they unsubscribe.
+  getMarketSnapshot: async (instrumentId: string): Promise<MarketSnapshot | null> => {
+    const response = await request(`/api/market/snapshot/${encodeURIComponent(instrumentId)}`, { method: "GET" });
+    if (!response.ok) return null;
+    return (await response.json()) as MarketSnapshot;
+  },
+
+  createMarketSocket: (
+    onMessage: (msg: MarketMessage) => void,
+    onStateChange: (state: "connecting" | "open" | "closed") => void,
+    options: { instrumentIds: string[]; depth: number }
+  ): () => void => {
+    const ws = new WebSocket(`${getBaseUrl().replace(/^http/, "ws")}/ws/market`);
+    let closed = false;
+
+    ws.onopen = () => {
+      onStateChange("open");
+      ws.send(JSON.stringify({ action: "subscribe", instrument_ids: options.instrumentIds, depth: options.depth }));
+    };
+    ws.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        onMessage(msg);
+      } catch {
+        // Ignore invalid messages
+      }
+    };
+    ws.onclose = () => {
+      if (!closed) onStateChange("closed");
+    };
+    ws.onerror = () => {
+      onStateChange("closed");
+    };
+
+    return () => {
+      closed = true;
+      ws.close();
+    };
   },
 };
 

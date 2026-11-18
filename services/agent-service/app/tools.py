@@ -15,7 +15,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from database.models import Balance, Execution, Instrument, MarketCandle, Order, Position, WalletAccount
+from database.models import Balance, Execution, Instrument, MarketCandle, MarketTick, Order, Position, WalletAccount
 
 
 @dataclass
@@ -40,6 +40,10 @@ class PositionLine:
     quantity: Decimal
     average_entry_price: Decimal
     realized_pnl: Decimal
+    current_price: Decimal | None = None
+    unrealized_pnl: Decimal | None = None
+    market_value: Decimal | None = None
+    pnl_percent: Decimal | None = None
 
 
 @dataclass
@@ -78,19 +82,43 @@ def account_snapshot(session: Session, user_id: UUID, order_limit: int = 5) -> A
     if not snapshot.balances:
         snapshot.missing.append("balances")
 
-    snapshot.positions = [
-        PositionLine(
-            symbol=symbol,
-            quantity=row.quantity,
-            average_entry_price=row.average_entry_price,
-            realized_pnl=row.realized_pnl,
+    position_rows = session.execute(
+        select(Position, Instrument.symbol, Instrument.id)
+        .join(Instrument, Instrument.id == Position.instrument_id)
+        .where(Position.user_id == user_id, Position.quantity != 0)
+    ).all()
+
+    positions: list[PositionLine] = []
+    for row, symbol, inst_id in position_rows:
+        last_tick = session.scalar(
+            select(MarketTick)
+            .where(MarketTick.instrument_id == inst_id)
+            .order_by(MarketTick.sequence.desc())
+            .limit(1)
         )
-        for row, symbol in session.execute(
-            select(Position, Instrument.symbol)
-            .join(Instrument, Instrument.id == Position.instrument_id)
-            .where(Position.user_id == user_id, Position.quantity != 0)
-        ).all()
-    ]
+        current_price = last_tick.last_price if last_tick else None
+        unrealized = None
+        market_val = None
+        pnl_pct = None
+        if current_price is not None and row.quantity != 0:
+            unrealized = (current_price - row.average_entry_price) * row.quantity
+            market_val = current_price * abs(row.quantity)
+            if row.average_entry_price > 0:
+                pnl_pct = ((current_price - row.average_entry_price) / row.average_entry_price) * Decimal("100")
+
+        positions.append(
+            PositionLine(
+                symbol=symbol,
+                quantity=row.quantity,
+                average_entry_price=row.average_entry_price,
+                realized_pnl=row.realized_pnl,
+                current_price=current_price,
+                unrealized_pnl=unrealized,
+                market_value=market_val,
+                pnl_percent=pnl_pct,
+            )
+        )
+    snapshot.positions = positions
 
     order_rows = session.execute(
         select(Order.side, Instrument.symbol, Order.quantity, Order.state, Order.created_at)
@@ -177,15 +205,47 @@ def latest_executions(session: Session, user_id: UUID, limit: int = 5) -> list[d
     ]
 
 
+def mark_to_market(session: Session, user_id: UUID) -> MarkToMarket:
+    """Calculate complete mark-to-market PnL for the user's portfolio."""
+    snapshot = account_snapshot(session, user_id)
+    timestamp = datetime.now()
+    
+    total_realized = sum((pos.realized_pnl for pos in snapshot.positions), Decimal("0"))
+    total_unrealized = sum((pos.unrealized_pnl or Decimal("0") for pos in snapshot.positions), Decimal("0"))
+    total_market = sum((pos.market_value or Decimal("0") for pos in snapshot.positions), Decimal("0"))
+    
+    return MarkToMarket(
+        total_realized_pnl=total_realized,
+        total_unrealized_pnl=total_unrealized,
+        total_pnl=total_realized + total_unrealized,
+        total_market_value=total_market,
+        positions=snapshot.positions,
+        timestamp=timestamp,
+    )
+
+
 __all__ = [
     "AccountSnapshot",
     "BalanceLine",
     "InstrumentStats",
+    "MarkToMarket",
     "OrderLine",
     "PositionLine",
     "account_snapshot",
     "instrument_catalogue",
     "instrument_stats",
     "latest_executions",
+    "mark_to_market",
     "resolve_instrument",
 ]
+
+
+@dataclass
+class MarkToMarket:
+    """Complete mark-to-market PnL breakdown for the user's portfolio."""
+    total_realized_pnl: Decimal
+    total_unrealized_pnl: Decimal
+    total_pnl: Decimal
+    total_market_value: Decimal
+    positions: list[PositionLine]
+    timestamp: datetime

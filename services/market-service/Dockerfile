@@ -16,7 +16,7 @@ RUN mkdir -p /app/generated && python -m grpc_tools.protoc \
     -I/proto \
     --python_out=/app/generated \
     --grpc_python_out=/app/generated \
-    /proto/market.proto
+    /proto/market.proto /proto/matching.proto
 
 RUN useradd --create-home --uid 10001 appuser && chown -R appuser:appuser /app
 USER appuser

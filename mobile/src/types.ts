@@ -145,3 +145,23 @@ export type SessionTokens = {
 /// The published policy pages. The app renders the server's HTML rather than a copy,
 /// so a policy change never needs an app release.
 export type LegalPath = "/privacy" | "/terms" | "/support";
+
+export type RawPriceLevel = [DecimalValue, DecimalValue] | { price: DecimalValue; quantity: DecimalValue; order_count?: number };
+
+export type MarketSnapshot = {
+  instrument_id?: string;
+  sequence?: number;
+  event_time?: string;
+  last_price?: DecimalValue;
+  bids?: RawPriceLevel[];
+  asks?: RawPriceLevel[];
+};
+
+export type MarketMessage =
+  | { type: "tick"; instrument_id: string; bid_price: DecimalValue; ask_price: DecimalValue; last_price: DecimalValue; bid_quantity: DecimalValue; ask_quantity: DecimalValue; last_quantity: DecimalValue; volume_24h: DecimalValue; high_24h: DecimalValue; low_24h: DecimalValue; event_time: string; sequence: number }
+  | { type: "order_book"; snapshot_id: string; instrument_id: string; event_time: string; sequence: number; bids: RawPriceLevel[]; asks: RawPriceLevel[] }
+  | { type: "heartbeat"; server_time: string }
+  | { type: "subscribed"; instrument_ids: string[]; depth: number; from_sequence: number | null }
+  | { type: "unsubscribed"; instrument_ids: string[] }
+  | { type: "pong" }
+  | { type: "resync_required"; instrument_id: string; from_sequence: number; earliest_sequence: number };

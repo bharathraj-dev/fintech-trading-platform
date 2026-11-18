@@ -8,8 +8,10 @@ import { Banner, Badge, Empty, Loading, Screen, SectionTitle } from "../ui";
 
 export function MarketsScreen({
   onOpenInstrument,
+  onOpenDepth,
 }: {
   onOpenInstrument: (instrument: Instrument) => void;
+  onOpenDepth: (instrument: Instrument) => void;
 }) {
   const [instruments, setInstruments] = useState<Instrument[]>([]);
   const [query, setQuery] = useState("");
@@ -76,6 +78,7 @@ export function MarketsScreen({
               <Pressable
                 accessibilityRole="button"
                 onPress={() => onOpenInstrument(item)}
+                onLongPress={() => onOpenDepth(item)}
                 style={({ pressed }) => [styles.row, pressed && { opacity: 0.7 }]}
               >
                 <View style={styles.rowLeft}>
@@ -90,6 +93,17 @@ export function MarketsScreen({
                     label={formatPercent(item.price_change_24h)}
                     tone={change > 0 ? "up" : change < 0 ? "down" : "neutral"}
                   />
+                  <Pressable
+                    accessibilityLabel={`View depth for ${item.symbol}`}
+                    onPress={(e) => {
+                      e.stopPropagation();
+                      onOpenDepth(item);
+                    }}
+                    style={styles.depthButton}
+                    hitSlop={8}
+                  >
+                    <Text style={styles.depthButtonText}>Depth</Text>
+                  </Pressable>
                 </View>
               </Pressable>
             );
@@ -130,4 +144,6 @@ const styles = StyleSheet.create({
   symbol: { ...type.body, fontWeight: "700", color: colors.text, fontSize: 16 },
   venue: { color: colors.faint, fontSize: 12 },
   price: { ...type.body, color: colors.text, fontVariant: ["tabular-nums"] },
+  depthButton: { paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, borderRadius: radius.sm, backgroundColor: colors.accentSoft, borderWidth: 1, borderColor: colors.accent },
+  depthButtonText: { ...type.label, fontSize: 10, color: colors.accent, textTransform: "none" },
 });
